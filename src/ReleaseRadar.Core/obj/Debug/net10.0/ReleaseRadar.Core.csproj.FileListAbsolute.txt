@@ -1,0 +1,12 @@
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/bin/Debug/net10.0/ReleaseRadar.Core.deps.json
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/bin/Debug/net10.0/ReleaseRadar.Core.dll
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/bin/Debug/net10.0/ReleaseRadar.Core.pdb
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.GeneratedMSBuildEditorConfig.editorconfig
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.AssemblyInfoInputs.cache
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.AssemblyInfo.cs
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.csproj.CoreCompileInputs.cache
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.dll
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/refint/ReleaseRadar.Core.dll
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.pdb
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ref/ReleaseRadar.Core.dll
+/home/anthony/repos/ReleaseRadar/src/ReleaseRadar.Core/obj/Debug/net10.0/ReleaseRadar.Core.csproj.AssemblyReference.cache

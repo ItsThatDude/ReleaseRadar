@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ReleaseRadar.Core/ReleaseRadar.Core.csproj" />
+    <Project Path="src/ReleaseRadar.Data.EntityFramework/ReleaseRadar.Data.EntityFramework.csproj" />
+    <Project Path="src/ReleaseRadar.Web/ReleaseRadar.Web.csproj" />
+    <Project Path="src/ReleaseRadar.Worker/ReleaseRadar.Worker.csproj" />
+  </Folder>
+</Solution>

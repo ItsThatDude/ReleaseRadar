@@ -1,0 +1,16 @@
+using Microsoft.EntityFrameworkCore;
+using ReleaseRadar.Core.Sources;
+
+namespace ReleaseRadar.Data.EntityFramework;
+
+public class ReleaseRadarDbContext : DbContext
+{
+    public DbSet<WatchConfiguration> WatchConfigurations { get; set; }
+    public DbSet<ReleaseEvent> Releases { get; set; }
+    
+    public ReleaseRadarDbContext(DbContextOptions<ReleaseRadarDbContext> options)
+        : base(options)
+    {
+        
+    }
+}
