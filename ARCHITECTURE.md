@@ -41,5 +41,4 @@ The web application (`ReleaseRadar.Web`) can host both worker services as backgr
 ## Project Dependencies
 
 - **ReleaseRadar.Core**: Contains shared interfaces and models
-- **ReleaseRadar.Shared**: Contains shared implementation (like InMemoryReleaseWatchConfigurationRepository)
 - **ReleaseRadar.Data.EntityFramework**: Data persistence layer (not modified in this refactor)

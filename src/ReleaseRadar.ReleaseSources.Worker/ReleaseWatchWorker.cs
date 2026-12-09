@@ -3,7 +3,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using ReleaseRadar.Core.Sources.Releases;
-using ReleaseRadar.Core.Sources.Inventory;
 using ReleaseRadar.Shared;
 
 namespace ReleaseRadar.ReleaseSources.Worker;
@@ -37,7 +36,7 @@ public class ReleaseWatchWorker : BackgroundService
         {
             using IServiceScope scope = _serviceScopeFactory.CreateScope();
 
-            IReleaseWatchRepository _repository = scope.ServiceProvider.GetRequiredService<ReleaseRadar.Shared.InMemoryReleaseWatchConfigurationRepository>();
+            IReleaseWatchRepository _repository = scope.ServiceProvider.GetRequiredService<InMemoryReleaseWatchConfigurationRepository>();
 
             var watches = await _repository.GetAllAsync(stoppingToken);
 

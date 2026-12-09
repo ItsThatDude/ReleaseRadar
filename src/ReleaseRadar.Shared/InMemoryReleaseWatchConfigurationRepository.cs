@@ -1,7 +1,7 @@
 using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Shared;
- 
+
 public class InMemoryReleaseWatchConfigurationRepository : IReleaseWatchRepository
 {
     private readonly List<ReleaseWatchConfiguration> _watches;
@@ -20,7 +20,7 @@ public class InMemoryReleaseWatchConfigurationRepository : IReleaseWatchReposito
 
     public Task<ReleaseWatchConfiguration?> GetAsync(Guid id, CancellationToken stoppingToken)
     {
-        return Task.FromResult(_watches.FirstOrDefault(c => c.Id == id));
+        throw new NotImplementedException();
     }
 
     public Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)

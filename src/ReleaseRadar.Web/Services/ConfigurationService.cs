@@ -1,6 +1,5 @@
 using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Core.Sources.Inventory;
-using ReleaseRadar.Shared;
 
 namespace ReleaseRadar.Web.Services;
 

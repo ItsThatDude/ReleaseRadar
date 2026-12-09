@@ -14,11 +14,6 @@ The single worker project has been refactored into two separate worker projects 
 - **Created**: New project with dedicated functionality
 - **Configuration**: Standalone or as background service in Web app
 
-### 3. ReleaseRadar.Shared
-- **Purpose**: Contains shared implementation (InMemoryReleaseWatchConfigurationRepository)
-- **Created**: New project to eliminate code duplication
-- **Reference**: Both worker projects now reference this shared library
-
 ### 4. ReleaseRadar.Web
 - **Purpose**: Updated to host both worker services as background services
 - **Changes**: Modified Program.cs to register both worker services

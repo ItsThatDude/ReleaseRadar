@@ -1,6 +1,6 @@
 using ReleaseRadar.Core.Sources.Inventory;
 
-namespace ReleaseRadar.InventorySources.Worker;
+namespace ReleaseRadar.Shared;
 
 public class InMemoryInventoryWatchConfigurationRepository : IInventoryWatchRepository
 {
@@ -16,6 +16,11 @@ public class InMemoryInventoryWatchConfigurationRepository : IInventoryWatchRepo
     public Task<List<InventoryWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)
     {
         return Task.FromResult(_watches);
+    }
+
+    public Task<InventoryWatchConfiguration?> GetAsync(Guid id, CancellationToken stoppingToken)
+    {
+        throw new NotImplementedException();
     }
 
     public Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)

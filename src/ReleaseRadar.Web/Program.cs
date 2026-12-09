@@ -1,5 +1,4 @@
 using ReleaseRadar.Web.Components;
-using ReleaseRadar.Core.Sources.Watch;
 using ReleaseRadar.Core.Sources.Inventory;
 using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Shared;
