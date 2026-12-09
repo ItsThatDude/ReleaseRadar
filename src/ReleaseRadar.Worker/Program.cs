@@ -1,19 +1,21 @@
 using System.Reflection;
+using ReleaseRadar.Core.Sources.Watch;
+using ReleaseRadar.Core.Sources.Inventory;
 using ReleaseRadar.Core.Sources;
 using ReleaseRadar.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-var assembly = Assembly.GetAssembly(typeof(IWatchSource));
+var assembly = Assembly.GetAssembly(typeof(IReleaseSource));
 
 if (assembly != null) {
-    var types = assembly.GetTypes().Where(t => typeof(IWatchSource).IsAssignableFrom(t) && !t.IsInterface && !t.IsAbstract);
+    var types = assembly.GetTypes().Where(t => typeof(IReleaseSource).IsAssignableFrom(t) && !t.IsInterface && !t.IsAbstract);
 
     foreach (var type in types)
     {
-        builder.Services.AddSingleton(typeof(IWatchSource), type);
+        builder.Services.AddSingleton(typeof(IReleaseSource), type);
 
-        if (typeof(HttpWatchSource).IsAssignableFrom(type)) {
+        if (typeof(HttpReleaseSource).IsAssignableFrom(type)) {
             builder.Services.AddHttpClient(type.Name, (c) =>
             {
                 c.DefaultRequestHeaders.Add("User-Agent", "ReleaseRadar");
@@ -32,10 +34,10 @@ if (inventoryTypes != null)
     }
 }
 
-builder.Services.AddScoped<IWatchRepository, InMemoryWatchConfigurationRepository>((_) =>
+builder.Services.AddScoped<IReleaseWatchRepository, InMemoryReleaseWatchConfigurationRepository>((_) =>
 {
-    return new InMemoryWatchConfigurationRepository(new List<WatchConfiguration>([
-        // new WatchConfiguration {
+    return new InMemoryReleaseWatchConfigurationRepository(new List<ReleaseWatchConfiguration>([
+        // new ReleaseWatchConfiguration {
         //     Type = "github",
         //     Name = "dotnet-runtime",
         //     Parameters = new Dictionary<string, string>(new List<KeyValuePair<string, string>>([
@@ -45,7 +47,7 @@ builder.Services.AddScoped<IWatchRepository, InMemoryWatchConfigurationRepositor
         //         new KeyValuePair<string, string>("includePrerelease", "false")
         //     ]))
         // },
-        new WatchConfiguration {
+        new ReleaseWatchConfiguration {
             Type = "oci",
             Name = "nginx",
             Parameters = new Dictionary<string, string>(new List<KeyValuePair<string, string>>([
@@ -55,7 +57,7 @@ builder.Services.AddScoped<IWatchRepository, InMemoryWatchConfigurationRepositor
                 new KeyValuePair<string, string>("includePrerelease", "false")
             ]))
         },
-        new WatchConfiguration {
+        new ReleaseWatchConfiguration {
             Type = "kubernetes",
             Name = "k8s-cluster-images",
             Parameters = new Dictionary<string, string>(new List<KeyValuePair<string, string>>([
@@ -66,7 +68,7 @@ builder.Services.AddScoped<IWatchRepository, InMemoryWatchConfigurationRepositor
     ]));
 });
 
-builder.Services.AddHostedService<WatchWorker>();
+builder.Services.AddHostedService<ReleaseWatchWorker>();
 
 var host = builder.Build();
 host.Run();

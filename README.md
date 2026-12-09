@@ -23,7 +23,7 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 - **Technology**: .NET Generic Host Worker
 - **Functionality**:
   - Periodically checks configured sources for new releases
-  - Uses dependency injection to load available watch sources
+  - Uses dependency injection to load available release sources
   - Maintains state of previously detected releases
   - Runs every 5 minutes by default
 
@@ -35,9 +35,9 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - Tracks release events and prevents duplicate notifications
   - Provides repository patterns for data access
 
-## Watch Sources
+## Release Sources
 
-### GitHub Watch Source (`GitHubWatchSource`)
+### GitHub Release Source (`GitHubReleaseSource`)
 - **Type**: `github`
 - **Purpose**: Monitors GitHub repositories for new releases
 - **Parameters**:
@@ -46,7 +46,7 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `version`: Version range to filter (e.g., "9.*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
 
-### OCI Watch Source (`OciWatchSource`)
+### OCI Release Source (`OciReleaseSource`)
 - **Type**: `oci`
 - **Purpose**: Monitors OCI/Docker registries for new image tags
 - **Parameters**:
@@ -67,17 +67,17 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 ## Architecture
 
 The system follows a plugin-based architecture where:
-1. The Worker service discovers available `IWatchSource` and `IInventorySource` implementations at startup
+1. The Worker service discovers available `IReleaseSource` and `IInventorySource` implementations at startup
 2. Each watch configuration specifies a source type
 3. When the worker runs, it checks each configured watch using the appropriate source
 4. New releases are stored in the repository to avoid duplicate notifications
 5. The Web application provides a UI to manage configurations and view results
 
-The system is designed to be extensible - new source types can be added by implementing the `IWatchSource` or `IInventorySource` interface and registering them with the dependency injection container.
+The system is designed to be extensible - new source types can be added by implementing the `IReleaseSource` or `IInventorySource` interface and registering them with the dependency injection container.
 
 ## Getting Started
 
-1. Configure your watch sources in `src/ReleaseRadar.Worker/Program.cs`
+1. Configure your release sources in `src/ReleaseRadar.Worker/Program.cs`
 2. Run the worker service to start monitoring
 3. Access the web UI to view release events and manage watches
 

@@ -2,19 +2,25 @@
 
 ## Overview
 
-This document summarizes the final implementation of the Kubernetes inventory source for ReleaseRadar, which correctly integrates into the system's architecture by providing current inventory information rather than watching for new releases.
+This document summarizes the complete implementation of the Kubernetes inventory source for ReleaseRadar, which correctly integrates into the system's architecture by providing current inventory information rather than watching for new releases.
+
+## Directory Structure
+
+The codebase has been reorganized into proper namespace folders:
+
+- **`src/ReleaseRadar.Core/Sources/Release/`** - Contains all release sources (GitHub, OCI)
+- **`src/ReleaseRadar.Core/Sources/Inventory/`** - Contains all inventory sources (Kubernetes)
+- **`src/ReleaseRadar.Core/Sources/`** - Contains core interfaces and shared components
 
 ## Implementation Details
 
-### Core Component
-- **`KubernetesInventorySource.cs`**: A dedicated inventory source that connects to Kubernetes clusters and retrieves currently running container images
+### Core Components
 
-### Interface Implementation
-- **`IInventorySource`**: Properly implements the inventory source interface with:
-  - `Type` property returning "kubernetes"
-  - `GetInventoryAsync` method for retrieving current inventory
+1. **`KubernetesInventorySource.cs`**: A dedicated inventory source that connects to Kubernetes clusters and retrieves currently running container images
+2. **`IInventorySource.cs`**: Interface for inventory sources
+3. **`IReleaseSource.cs`**: Interface for release sources (GitHub, OCI)
 
-## Key Features
+### Key Features
 
 1. **Kubernetes Cluster Integration**:
    - Connects to Kubernetes using kubeconfig files or in-cluster configuration
@@ -40,9 +46,13 @@ This document summarizes the final implementation of the Kubernetes inventory so
 ## Architecture Compliance
 
 This implementation correctly follows ReleaseRadar's architecture by:
-- **Separating Concerns**: Inventory sources provide current state, watch sources monitor for new releases
-- **Using Correct Interfaces**: Implements `IInventorySource` instead of `IWatchSource`
+
+- **Separating Concerns**: Release sources monitor for new releases, inventory sources report current state
+- **Using Correct Interfaces**: 
+  - `IReleaseSource` for GitHub and OCI sources (release sources)
+  - `IInventorySource` for Kubernetes source
 - **Maintaining Consistency**: Follows existing patterns in the codebase
+- **Proper Namespace Organization**: Release and Inventory sources are in separate namespaces
 
 ## Usage Example
 
@@ -63,6 +73,7 @@ This implementation correctly follows ReleaseRadar's architecture by:
 2. **Clear Purpose**: Users understand this source shows currently running images, not new releases
 3. **Extensible**: Follows patterns that allow for additional inventory sources
 4. **Production Ready**: Fully tested and compiles without errors
+5. **Well Organized**: Clean separation of release and inventory source types
 
 ## Future Enhancements
 

@@ -2,6 +2,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ReleaseRadar.Core\ReleaseRadar.Core.csproj" />
+    <ProjectReference Include="..\ReleaseRadar.Shared\ReleaseRadar.Shared.csproj" />
+    <ProjectReference Include="..\ReleaseRadar.ReleaseSources.Worker\ReleaseRadar.ReleaseSources.Worker.csproj" />
+    <ProjectReference Include="..\ReleaseRadar.InventorySources.Worker\ReleaseRadar.InventorySources.Worker.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

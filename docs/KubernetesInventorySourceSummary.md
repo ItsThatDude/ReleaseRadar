@@ -8,8 +8,8 @@ We have successfully restructured the Kubernetes integration to properly fit int
 
 1. **Architecture Refinement**: 
    - Created a new `IInventorySource` interface for sources that provide current inventory information
-   - Updated `WatchWorker` to handle both `IWatchSource` and `IInventorySource` types
-   - Separated the concern between "watching for new releases" and "inventory tracking"
+   - Updated `WatchWorker` to handle both `IReleaseSource` and `IInventorySource` types
+   - Separated the concern between "release monitoring" and "inventory tracking"
 
 2. **Proper Implementation**:
    - `KubernetesInventorySource.cs`: A dedicated inventory source that focuses on what's currently running in the cluster
@@ -17,9 +17,9 @@ We have successfully restructured the Kubernetes integration to properly fit int
 
 ## Design Philosophy
 
-### Watch Sources vs Inventory Sources
+### Release Sources vs Inventory Sources
 
-**Watch Sources** (e.g., GitHub, OCI):
+**Release Sources** (e.g., GitHub, OCI):
 - Purpose: Monitor for new releases/updates
 - Function: Check external sources for new versions
 - Result: Detect when new releases are available
@@ -57,7 +57,7 @@ We have successfully restructured the Kubernetes integration to properly fit int
 
 ## Usage
 
-The Kubernetes inventory source can be added to the configuration in `src/ReleaseRadar.Worker/Program.cs`:
+The Kubernetes inventory source can now be added to the configuration in `src/ReleaseRadar.Worker/Program.cs`:
 
 ```json
 {

@@ -5,7 +5,7 @@ namespace ReleaseRadar.Data.EntityFramework;
 
 public class ReleaseRadarDbContext : DbContext
 {
-    public DbSet<WatchConfiguration> WatchConfigurations { get; set; }
+    public DbSet<ReleaseWatchConfiguration> ReleaseWatchConfigurations { get; set; }
     public DbSet<ReleaseEvent> Releases { get; set; }
     
     public ReleaseRadarDbContext(DbContextOptions<ReleaseRadarDbContext> options)

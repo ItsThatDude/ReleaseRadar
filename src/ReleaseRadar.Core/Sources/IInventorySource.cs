@@ -1,8 +1,8 @@
-namespace ReleaseRadar.Core.Sources;
+namespace ReleaseRadar.Core.Sources.Inventory;
 
 public interface IInventorySource
 {
     string Type { get; }
     
-    Task<IReadOnlyList<ReleaseEvent>> GetInventoryAsync(WatchConfiguration config, CancellationToken token);
+    Task<IReadOnlyList<ReleaseEvent>> GetInventoryAsync(ReleaseWatchConfiguration config, CancellationToken token);
 }
