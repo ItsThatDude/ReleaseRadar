@@ -1,4 +1,4 @@
-namespace ReleaseRadar.Core.Sources;
+namespace ReleaseRadar.Core.Sources.Releases;
 
 public class ReleaseWatchConfiguration : Entity
 {

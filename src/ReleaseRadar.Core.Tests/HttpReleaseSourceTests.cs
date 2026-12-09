@@ -1,5 +1,5 @@
 using ReleaseRadar.Core.Sources.Release;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 using Moq;
 
 namespace ReleaseRadar.Core.Tests;

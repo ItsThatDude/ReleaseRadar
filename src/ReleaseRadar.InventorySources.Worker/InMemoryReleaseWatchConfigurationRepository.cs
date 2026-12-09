@@ -1,4 +1,4 @@
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.InventorySources.Worker;
 

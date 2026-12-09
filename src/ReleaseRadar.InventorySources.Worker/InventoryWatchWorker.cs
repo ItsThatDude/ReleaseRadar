@@ -3,7 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using ReleaseRadar.Core.Sources.Inventory;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Shared;
 
 namespace ReleaseRadar.InventorySources.Worker;

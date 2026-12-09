@@ -14,5 +14,5 @@ public abstract class EfCoreRepositoryBase<TEntity, TKey> : IRepository<TEntity,
 
     public abstract Task<List<TEntity>> GetAllAsync(CancellationToken stoppingToken);
 
-    public abstract Task<TEntity?> GetAsync(Guid id, CancellationToken stoppingToken);
+    public abstract Task<TEntity?> GetAsync(TKey id, CancellationToken stoppingToken);
 }

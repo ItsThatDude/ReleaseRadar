@@ -5,7 +5,7 @@ public interface IRepository<TEntity> where TEntity : IEntity
     Task<List<TEntity>> GetAllAsync(CancellationToken stoppingToken);
 }
 
-public interface IRepository<TEntity, TKey> where TEntity : IEntity<TKey>
+public interface IRepository<TEntity, TKey> : IRepository<TEntity> where TEntity : IEntity<TKey>
 {
-    Task<TEntity?> GetAsync(Guid id, CancellationToken stoppingToken);
+    Task<TEntity?> GetAsync(TKey id, CancellationToken stoppingToken);
 }

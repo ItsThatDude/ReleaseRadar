@@ -1,4 +1,4 @@
-namespace ReleaseRadar.Core.Sources.Watch;
+namespace ReleaseRadar.Core.Sources.Releases;
 
 public abstract class HttpReleaseSource : IReleaseSource
 {

@@ -11,7 +11,7 @@ public class KubernetesInventorySource : IInventorySource
     {
     }
 
-    public async Task<IReadOnlyList<ReleaseEvent>> GetInventoryAsync(ReleaseWatchConfiguration config, CancellationToken token)
+    public async Task<IReadOnlyList<InventoryVersion>> GetInventoryAsync(InventoryWatchConfiguration config, CancellationToken token)
     {
         // Get configuration parameters
         var kubeconfigPath = config.Parameters.GetValueOrDefault("kubeconfig", "");
@@ -63,20 +63,21 @@ public class KubernetesInventorySource : IInventorySource
         }
 
         // Convert images to release events (inventory items)
-        var releaseEvents = new List<ReleaseEvent>();
+        var versions = new List<InventoryVersion>();
         
         foreach (var image in imageList.Distinct())
         {
-            releaseEvents.Add(new ReleaseEvent
+            var imageParts = image.Split(':');
+
+            versions.Add(new InventoryVersion
             {
-                Version = image,
-                PublishedAt = DateTimeOffset.UtcNow,
-                Url = null,
+                Name = imageParts[0],
+                Version = imageParts[1],
                 SourceId = config.Id
             });
         }
 
-        return releaseEvents;
+        return versions;
     }
 
     private async Task<k8s.Kubernetes> GetKubernetesClient(string kubeconfigPath, string context)

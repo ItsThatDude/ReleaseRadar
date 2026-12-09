@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Web.Controllers;
 

@@ -1,7 +1,7 @@
 using System.Reflection;
 using ReleaseRadar.Core.Sources.Watch;
 using ReleaseRadar.Core.Sources.Inventory;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);

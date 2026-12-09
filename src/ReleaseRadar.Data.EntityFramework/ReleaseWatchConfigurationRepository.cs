@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Data.EntityFramework;
 

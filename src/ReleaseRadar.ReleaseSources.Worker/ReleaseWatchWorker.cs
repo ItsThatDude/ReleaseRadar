@@ -2,8 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
-using ReleaseRadar.Core.Sources.Watch;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Core.Sources.Inventory;
 using ReleaseRadar.Shared;
 

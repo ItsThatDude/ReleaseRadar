@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using ReleaseRadar.Core.Sources.Watch;
 using ReleaseRadar.Core.Sources.Inventory;
-using ReleaseRadar.Core.Sources;
+using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Worker;
  
