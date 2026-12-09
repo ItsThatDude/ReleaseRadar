@@ -89,3 +89,6 @@ The system follows a plugin-based architecture where:
 5. The Web application provides a UI to manage configurations and view results
 
 The system is designed to be extensible - new source types can be added by implementing the `IReleaseSource` interface and registering them with the dependency injection container.
+
+## Coding Guidelines
+- Test Driven Design - Where appropriate, try to write tests first, then implement features from the tests.
