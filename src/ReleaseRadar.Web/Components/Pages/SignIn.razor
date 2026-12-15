@@ -1,0 +1,60 @@
+@page "/signin"
+@using ReleaseRadar.Web.Services.Auth
+@inject AuthSettings Settings
+@inject NavigationManager Navigation
+<PageTitle>Sign in</PageTitle>
+
+<h3>Sign in</h3>
+
+<p class="text-secondary mb-3">
+    Creating, editing and deleting a watch needs an account. Reading the recorded versions does not,
+    so this page is only reached from the watch forms.
+</p>
+
+@{
+    // The guard brings the path the browser asked for along, so signing in can go straight there.
+    var returnTo = QueryValues.FromQuery(Navigation.Uri, "return");
+
+    // The provider flow carries the same path into its own redirect back to this application.
+    var externalUrl = returnTo is null
+        ? AuthSettings.ExternalPath
+        : $"{AuthSettings.ExternalPath}?return={Uri.EscapeDataString(returnTo)}";
+}
+
+@if (Settings.HasExternalProvider)
+{
+    <div class="mb-4">
+        <a class="btn btn-primary" href="@externalUrl">
+            Sign in with @Settings.External.DisplayName
+        </a>
+    </div>
+}
+
+@if (Settings.HasLocalAccounts)
+{
+    <form class="row g-3" method="post" action="/signin/password">
+        <div class="col-md-5">
+            <label for="signIn" class="form-label">Account</label>
+            <input class="form-control" id="signIn" name="signIn" type="text" />
+        </div>
+        <div class="col-md-5">
+            <label for="password" class="form-label">Password</label>
+            <input class="form-control" id="password" name="password" type="password" />
+        </div>
+        <div class="col-md-2">
+            <button class="btn btn-primary" type="submit">Sign in</button>
+        </div>
+        <input type="hidden" name="return" value="@returnTo" />
+    </form>
+
+    <p class="small text-secondary">
+        Sign out again with <a href="/signin/signout">/signin/signout</a>.
+    </p>
+}
+else if (!Settings.HasExternalProvider)
+{
+    <div class="alert alert-warning my-3">
+        No sign-in method is configured, so the watch forms stay closed. Add accounts under
+        <code>Auth.Accounts</code>, or a provider under <code>Auth.External</code>.
+    </div>
+}

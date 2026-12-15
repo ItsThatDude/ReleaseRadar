@@ -1,0 +1,76 @@
+@page "/inventory/versions"
+@rendermode InteractiveServer
+@using ReleaseRadar.InventorySources.Worker.Services
+@using ReleaseRadar.Shared
+@inject InventoryVersionFeedService Feed
+@inject InventoryScanService ScanService
+
+<h3>New Versions</h3>
+
+<div class="d-flex align-items-center mb-3">
+    <small class="text-secondary">Loaded @loadedAt.ToString("HH:mm:ss") &mdash; most recent detections</small>
+    <span class="flex-grow"></span>
+    <button class="btn btn-sm btn-outline-secondary ms-3" @onclick="LoadAsync">Refresh</button>
+    <button class="btn btn-sm btn-outline-primary ms-2" @onclick="ScanNowAsync">Scan now</button>
+    @if (!string.IsNullOrEmpty(lastScan))
+    {
+        <span class="ms-2 text-secondary">@lastScan</span>
+    }
+</div>
+
+@if (versions.Count == 0)
+{
+    <p class="text-secondary">No versions recorded yet. Use <em>Scan now</em> to check every configured watch.</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>Watch</th>
+                    <th>Entry</th>
+                    <th>Version</th>
+                    <th>Detected</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var version in versions)
+                {
+                    <tr>
+                        <td>@version.WatchName</td>
+                        <td><code>@version.Name</code></td>
+                        <td><strong>@version.Version</strong></td>
+                        <td>@version.DetectedAt.ToLocalTime().ToString("dd MMM yyyy HH:mm")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private List<InventoryVersionView> versions = new();
+    private DateTimeOffset loadedAt = DateTimeOffset.UtcNow;
+    private string? lastScan;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        versions = await Feed.GetRecentAsync(null, 100, 0, CancellationToken.None);
+        loadedAt = DateTimeOffset.UtcNow;
+    }
+
+    private async Task ScanNowAsync()
+    {
+        var summary = await ScanService.ScanAllAsync(CancellationToken.None);
+
+        lastScan = $"{summary.NewEntries} new across {summary.Watches} watches";
+
+        await LoadAsync();
+    }
+}

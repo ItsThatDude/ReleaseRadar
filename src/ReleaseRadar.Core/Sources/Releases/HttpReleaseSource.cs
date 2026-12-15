@@ -10,5 +10,5 @@ public abstract class HttpReleaseSource : IReleaseSource
         HttpClientFactory = clientFactory;
     }
 
-    public abstract Task<IReadOnlyList<ReleaseEvent>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token);
+    public abstract Task<IReadOnlyList<Release>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token);
 }

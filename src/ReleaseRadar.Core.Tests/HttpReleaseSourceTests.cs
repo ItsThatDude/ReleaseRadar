@@ -1,4 +1,3 @@
-using ReleaseRadar.Core.Sources.Release;
 using ReleaseRadar.Core.Sources.Releases;
 using Moq;
 
@@ -26,7 +25,7 @@ public class HttpReleaseSourceTests
 
         public TestHttpReleaseSource(IHttpClientFactory clientFactory) : base(clientFactory) { }
 
-        public override Task<IReadOnlyList<ReleaseEvent>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token)
+        public override Task<IReadOnlyList<Release>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token)
         {
             throw new NotImplementedException();
         }

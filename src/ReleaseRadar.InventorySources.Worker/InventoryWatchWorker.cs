@@ -1,72 +1,61 @@
-using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.DependencyInjection;
-using ReleaseRadar.Core.Sources.Inventory;
-using ReleaseRadar.Shared;
+using ReleaseRadar.InventorySources.Worker.Services;
 
 namespace ReleaseRadar.InventorySources.Worker;
 
 public class InventoryWatchWorker : BackgroundService
 {
-    private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly IEnumerable<IInventorySource> _inventorySources;
+    private readonly InventoryScanService _scanService;
     private readonly ILogger<InventoryWatchWorker> _logger;
+    private readonly TimeSpan _interval;
 
     public InventoryWatchWorker(
-        IServiceScopeFactory serviceScopeFactory,
-        IEnumerable<IInventorySource> inventorySources,
-        ILogger<InventoryWatchWorker> logger)
+        InventoryScanService scanService,
+        ILogger<InventoryWatchWorker> logger,
+        IConfiguration configuration)
     {
-        _serviceScopeFactory = serviceScopeFactory;
-        _inventorySources = inventorySources;
+        _scanService = scanService;
         _logger = logger;
+        _interval = TimeSpan.FromMinutes(ReadIntervalMinutes(configuration));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        foreach(var source in _inventorySources)
-        {
-            _logger.LogInformation("Found inventory source {source}", source);
-        }
-
-        _logger.LogInformation("Starting Inventory Watcher...");
+        _logger.LogInformation("Starting Inventory Watcher every {Interval}...", _interval);
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            using IServiceScope scope = _serviceScopeFactory.CreateScope();
-
-            IInventoryWatchRepository _repository = scope.ServiceProvider.GetRequiredService<InMemoryInventoryWatchConfigurationRepository>();
-
-            var watches = await _repository.GetAllAsync(stoppingToken);
-
-            foreach(var watch in watches)
+            try
             {
-                // Check inventory sources for current inventory
-                var inventorySource = _inventorySources.FirstOrDefault(s => s.Type == watch.Type);
-                if (inventorySource != null)
-                {
-                    _logger.LogInformation("Checking inventory for {watch} using source {source}", watch.Name, inventorySource);
-
-                    var events = await inventorySource.GetInventoryAsync(watch, stoppingToken);
-
-                    foreach (var ev in events)
-                    {
-                        // For inventory, we don't want to mark as "new" since inventory items are always current
-                        // Instead, we'll store them as inventory events for reporting purposes
-                        _logger.LogInformation("Inventory item found: {Version}", ev.Version);
-                        
-                        // We might want to save these for display in the UI
-                        // This could be implemented differently based on requirements
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning("No inventory source found for type {Type}", watch.Type);
-                }
+                await _scanService.ScanAllAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                // A failed cycle must not take the worker down.
+                _logger.LogError("Inventory scan failed: {Message}", ex.Message);
             }
 
-            await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
+            try
+            {
+                await Task.Delay(_interval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
+    }
+
+    private static int ReadIntervalMinutes(IConfiguration configuration)
+    {
+        var minutes = configuration.GetValue<int?>("ReleaseRadar:ScanIntervalMinutes");
+
+        return minutes is null || minutes <= 0 ? 5 : minutes.Value;
     }
 }

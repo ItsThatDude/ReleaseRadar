@@ -5,29 +5,60 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 ## Core Components
 
 ### 1. Web Application (`ReleaseRadar.Web`)
-- **Purpose**: The user interface for managing release watch configurations and viewing release events
+- **Purpose**: The user interface for managing release watch configurations and viewing new versions
 - **Technology**: ASP.NET Core Blazor Server
-- **Functionality**: 
+- **Functionality**:
   - Provides a web-based UI for managing release watches
-  - Displays release events
+  - Displays newly detected versions (releases and inventory)
+  - Serves the JSON API under `/api` and the OpenAPI document at `/openapi/v1.json`
   - Allows users to configure release watch settings
+  - Hosts the periodic scan loop (`ReleaseWatchWorker`, `InventoryWatchWorker`)
 
-### 2. Worker Service (`ReleaseRadar.Worker`)
-- **Purpose**: The background service that performs release monitoring
+### 2. Worker Services (`ReleaseRadar.ReleaseSources.Worker`, `ReleaseRadar.InventorySources.Worker`)
+- **Purpose**: The background services that perform release and inventory monitoring
 - **Technology**: .NET Generic Host Worker
 - **Functionality**:
-  - Periodically checks configured sources for new releases
-  - Uses dependency injection to load available release sources
-  - Maintains state of previously detected releases
-  - Runs every 5 minutes by default
+  - Periodically check configured sources for new versions
+  - Use dependency injection to load available release sources
+  - Maintain state of previously detected versions
+  - Run every 5 minutes by default (`ReleaseRadar:ScanIntervalMinutes`)
+  - Standalone workers keep their watches in memory and seed them from the web API
 
 ### 3. Data Layer (`ReleaseRadar.Data.EntityFramework`)
-- **Purpose**: Data persistence layer for release watch configurations and release events
+- **Purpose**: Data persistence layer for release watch configurations and detected versions
 - **Technology**: Entity Framework Core with PostgreSQL
 - **Functionality**:
   - Stores release watch configurations
-  - Tracks release events and prevents duplicate notifications
+  - Tracks detected versions and prevents duplicate notifications
   - Provides repository patterns for data access
+  - Enforces deduplication with unique indexes: `Releases (SourceId, Version)` and
+    `InventoryVersions (SourceId, Name, Version)`
+
+### 4. Shared Layer (`ReleaseRadar.Shared`)
+- **Purpose**: View models and read services used by both the web app and the workers
+- **Functionality**:
+  - View models for the wire (`ReleaseEventView`, `InventoryVersionView`)
+  - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and shape stored versions
+  - `ScanSummary`, the outcome of one scan
+  - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
+  - In-memory repositories used by the standalone workers
+
+### 5. Sign-in (`ReleaseRadar.Web/Services/Auth`)
+- **Purpose**: Decides who may change a watch, and who only reads
+- **Technology**: ASP.NET Core's classic auth stack: a cookie session scheme plus one OAuth provider
+- **Functionality**:
+  - `AuthSettings.From(builder.Configuration)` binds the `Auth` section once at startup and is
+    registered as a singleton: `SessionMinutes`, `CookieSecure`, `Accounts[] {SignIn,DisplayName,Password}`
+    and `External {DisplayName,ClientId,ClientSecret,AuthorizationEndpoint,TokenEndpoint,
+    UserInformationEndpoint,UsePkce,Scopes,IdClaimPath,DisplayNameClaimPath}`
+  - `LocalAccounts` holds the local accounts and hashes a configured password at startup, logging the
+    hash to paste back into the configuration; `Match` answers with an `Account {SignIn,DisplayName}` and
+    never with the hash
+  - `ExternalSignin.Configure(auth, settings)` registers `AddOAuth` only when a client id is configured;
+    the two claim paths are mapped onto the claims the session is built from
+  - `SignInGuard` is the middleware in front of `/configurations` and the check the API handlers use
+  - `SignInEndpoints` is the sign-in page's plumbing: the password form, the provider challenge, its
+    callback and signing out
 
 ## Release Sources
 
@@ -49,46 +80,153 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
 
+### HTTP Release Source (`HttpReleaseSource`)
+- **Type**: `http`
+- **Purpose**: Monitors HTTP endpoints for releases
+- **Parameters**:
+  - `url`: HTTP endpoint URL to check for releases
+  - `version`: Version range to filter (e.g., "*.*")
+  - `includePrerelease`: "true" or "false" to include pre-releases
+
+### Kubernetes Inventory Source (`KubernetesInventorySource`)
+- **Type**: `kubernetes`
+- **Purpose**: Monitors Kubernetes cluster for currently running images (inventory)
+- **Parameters**:
+  - `kubeconfig`: Path to kubeconfig file (optional, uses in-cluster config if not specified)
+  - `context`: Kubernetes context to use (optional)
+  - `namespace`: Kubernetes namespace to check (default: "default")
+  - `includePrerelease`: "true" or "false" to include pre-releases
+
 ## Core Interfaces and Classes
 
 ### `IReleaseSource`
 - **Purpose**: Interface for all release monitoring sources
 - **Methods**:
   - `string Type`: Unique identifier for the source type
-  - `Task<IReadOnlyList<ReleaseEvent>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token)`: Check for new releases
+  - `Task<IReadOnlyList<Release>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token)`: Check for new releases
 
-### `ReleaseWatchConfiguration`
-- **Purpose**: Configuration for a specific release watch
+### `IInventorySource`
+- **Purpose**: Interface for inventory monitoring sources
+- **Methods**:
+  - `string Type`: Unique identifier for the source type
+  - `Task<IReadOnlyList<InventoryVersion>> GetInventoryAsync(InventoryWatchConfiguration config, CancellationToken token)`
+
+### `ReleaseWatchConfiguration` / `InventoryWatchConfiguration`
+- **Purpose**: Configuration for a specific release or inventory watch
 - **Properties**:
-  - `Name`: Friendly name for the release watch
-  - `Type`: Source type (e.g., "github", "oci")
+  - `Name`: Friendly name for the watch
+  - `Type`: Source type (e.g., "github", "oci", "http", "kubernetes")
   - `Parameters`: Key-value pairs for source-specific configuration
 
-### `ReleaseEvent`
-- **Purpose**: Represents a detected release
+### `Release`
+- **Purpose**: Represents a detected release version
 - **Properties**:
   - `Version`: Version string
-  - `PublishedAt`: Date/time the release was published
+  - `PublishedAt`: Date/time the release was published (supplied by the source)
+  - `DetectedAt`: When this watch first detected the version
   - `Url`: URL to the release details
-  - `SourceId`: ID of the source that detected this release
+  - `SourceId`: ID of the watch configuration that detected this release
+
+### `InventoryVersion`
+- **Purpose**: Represents one observed inventory entry
+- **Properties**:
+  - `Name`: Image or component name (e.g., `nginx`, `registry:5000/redis`)
+  - `Version`: Version in use
+  - `DetectedAt`: When the entry was first observed for that watch
+  - `SourceId`: ID of the watch configuration that observed it
 
 ### `IReleaseWatchRepository`
-- **Purpose**: Interface for managing release watch configurations and release events
 - **Methods**:
   - `Task<List<ReleaseWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)`: Get all release watch configurations
-  - `Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)`: Check if a version is new
-  - `Task SaveEventAsync(Guid id, ReleaseEvent ev, CancellationToken stoppingToken)`: Save a detected release event
+  - `Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)`: Check if a version is new for that watch
+  - `Task SaveEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Save a detected release
+  - `Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`: Read stored versions, newest `DetectedAt` first
+  - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`: Discard the versions recorded for a watch
+
+### `IInventoryWatchRepository`
+- **Methods**:
+  - `Task<List<InventoryWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)`
+  - `Task<bool> IsNewVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)`: Matches on image name *and* version
+  - `Task SaveVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)`
+  - `Task<List<InventoryVersion>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`
+  - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`
+
+### Feed services
+- `ReleaseFeedService`: `GetRecentAsync`, `GetLatestAsync`, `GetLatestPerWatchAsync` (returns `ReleaseEventView`s)
+- `InventoryVersionFeedService`: `GetRecentAsync`, `GetCurrentAsync` (returns `InventoryVersionView`s)
+- Both open their own `IServiceScope`, clamp `take`, and join in the watch name, so EF entities never reach the UI or the API
+
+## API and UI
+
+The endpoints are typed-`Results` route groups: `ReleaseApi.AddReleaseApi(api)` and
+`InventoryApi.AddInventoryApi(api)` in `src/ReleaseRadar.Web/Api/Endpoints/`. `api` is
+`app.MapGroup("/api")`, and the groups inside are `sources/releases`, `sources/inventory`,
+`releases` and `inventory/versions`. Route parameters are written `{watchId:guid}`.
+
+Release routes: `GET|POST /api/sources/releases`, `GET|PUT|DELETE /api/sources/releases/{watchId}`,
+`GET /api/sources/releases/types`, `POST /api/releases/scan[/{watchId}]`,
+`GET /api/releases[?take=&skip=]`, `GET /api/releases/latest`,
+`GET /api/releases/{watchId}[/latest]`.
+
+Inventory routes mirror those under `/api/sources/inventory` and `/api/inventory/versions`,
+including `GET /api/inventory/versions/current`.
+
+Pages: `/configurations` (watches plus edit/delete), `/releases` and `/inventory/versions`
+(new versions, with a "Scan now" button) and `/signin`. Pages talk to the injected services
+(`IConfigurationService`, `ReleaseFeedService`, `InventoryScanService`) rather than issuing
+HTTP requests against themselves.
+
+Sign-in routes live outside `/api`: `/signin` (the page), `POST /signin/password`,
+`GET /signin/external` (starts the provider flow) and its callback `/signin/external/callback`,
+plus `GET /signin/signout`. The callback path is the URL to register with the provider.
+
+Reading is open: every `GET` under `/api`, `/releases`, `/inventory/versions` and
+`/api/sources/*/types`. Changing a watch and asking for a scan check the session in the handler
+(`SignInGuard.IsSignedIn`, then `SignInGuard.NotSignedIn()`) and answer `401` with a problem document;
+the pages are guarded by the `SignInGuard.RequireSignIn` middleware, which redirects a browser to
+`/signin?return=...` instead. Do not gate them with `.RequireAuthorization()`: the check the handlers
+make and the middleware make have to agree. The `Scan now` button on the read pages calls the scan service
+in-process, so a reader can nudge a scan - harmless, since the periodic loop runs on its interval anyway.
 
 ## Architecture
 
 The system follows a plugin-based architecture where:
-1. The Worker service discovers available `IReleaseSource` implementations at startup
-2. Each release watch configuration specifies a source type
-3. When the worker runs, it checks each configured release watch using the appropriate source
-4. New releases are stored in the repository to avoid duplicate notifications
+1. `SourceRegistration` (in `ReleaseRadar.Shared`) discovers `IReleaseSource` and `IInventorySource` implementations across the loaded assemblies - the implementations live in `ReleaseRadar.Core`, so searching the entry assembly alone registers nothing
+2. Each watch configuration specifies a source type
+3. When a scan runs, each configured watch is checked using the appropriate source
+4. New versions are stored in the repository to avoid duplicate notifications; unique index violations are swallowed as "already known"
 5. The Web application provides a UI to manage configurations and view results
 
-The system is designed to be extensible - new source types can be added by implementing the `IReleaseSource` interface and registering them with the dependency injection container.
+The system is designed to be extensible - new source types can be added by implementing the
+`IReleaseSource` or `IInventorySource` interface; nothing else has to be registered.
 
-## Coding Guidelines
-- Test Driven Design - Where appropriate, try to write tests first, then implement features from the tests.
+## Conventions to keep
+
+- "New" always means `DetectedAt`. `PublishedAt` belongs to the source and can be much older,
+  and version strings are never sorted (`v10` would sort before `v2`).
+- EF entities are never returned from a controller or page: use the view models.
+- Deleting a watch deletes the versions recorded for it.
+- `ReleaseScanService` / `InventoryScanService` are shared by the periodic loop and the "scan now"
+  endpoints and are serialized with a `SemaphoreSlim`; each scan opens its own scope.
+- The web app uses the Entity Framework repositories; the standalone workers use the in-memory ones.
+- "Signed in" means one thing: a valid `ReleaseRadar.Session` cookie. Both sign-in modes mint it through
+  the session scheme with the same two claims (`radar.sign-in`, `radar.display-name`), so nothing downstream
+  asks how the browser got in.
+- Reads stay open; only creating, replacing, deleting a watch and the scan routes check the session.
+- Local passwords are hashed at startup and a configured value that already contains `$` is treated as a
+  hash. Never log a password, and answer a wrong account and a wrong password identically.
+- `Auth.CookieSecure` follows the browser: `true` needs https to reach the app, which is why
+  `appsettings.Development.json` turns it off.
+- Keep `app.UseAuthentication()` before the `SignInGuard.RequireSignIn` middleware: the guard reads the
+  session the cookie scheme produces. The sign-in endpoints are mapped after `app.UseAntiforgery()`.
+- `/signin/password` is the one endpoint with `.DisableAntiforgery()`: its body is a form, and a browser
+  cannot post a form with the JSON content type the watch endpoints take, so those keep their validation.
+- The `401`s live in the handlers, so `/openapi/v1.json` does not show them; adding
+  `.Produces<ProblemHttpResult>(401)` to those routes has no effect on the document.
+
+## Tests
+
+`src/ReleaseRadar.Core.Tests` covers the source implementations and the version model;
+`src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering, `SourceId`
+attribution, paging, feed shaping and source registration. Run them with
+`dotnet test ReleaseRadar.slnx`.

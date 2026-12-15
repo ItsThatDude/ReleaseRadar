@@ -67,17 +67,32 @@ public class KubernetesInventorySource : IInventorySource
         
         foreach (var image in imageList.Distinct())
         {
-            var imageParts = image.Split(':');
+            var (name, version) = SplitImageReference(image);
 
             versions.Add(new InventoryVersion
             {
-                Name = imageParts[0],
-                Version = imageParts[1],
+                Name = name,
+                Version = version,
                 SourceId = config.Id
             });
         }
 
         return versions;
+    }
+
+    // A reference may have no tag ("nginx"), and the registry part may carry a port
+    // ("registry:5000/redis:7"), so only a tag after the last separator counts. Untagged
+    // images are what the registry calls "latest".
+    private static (string Name, string Version) SplitImageReference(string image)
+    {
+        var tag = image.LastIndexOf(':');
+
+        if (tag < 0 || tag < image.LastIndexOf('/'))
+        {
+            return (image, "latest");
+        }
+
+        return (image[..tag], image[(tag + 1)..]);
     }
 
     private async Task<k8s.Kubernetes> GetKubernetesClient(string kubeconfigPath, string context)

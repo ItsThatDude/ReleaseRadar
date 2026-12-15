@@ -1,0 +1,121 @@
+@page "/configurations"
+@rendermode InteractiveServer
+@using ReleaseRadar.Core.Sources.Releases
+@using ReleaseRadar.Core.Sources.Inventory
+@using ReleaseRadar.Web.Services
+@inject IConfigurationService Configuration
+@inject NavigationManager Navigation
+
+<h3>Release and Inventory Source Configurations</h3>
+
+<div class="row mb-4">
+    <div class="col-md-6">
+        <h4>Release Sources</h4>
+        <button class="btn btn-primary mb-3" @onclick="NavigateToCreateRelease">Add Release Source</button>
+        <div class="table-responsive">
+            <table class="table table-striped">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Type</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var config in releaseConfigs)
+                    {
+                        <tr>
+                            <td>@config.Name</td>
+                            <td>@config.Type</td>
+                            <td>
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => NavigateToEditRelease(config.Id)">Edit</button>
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteReleaseConfig(config.Id)">Delete</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <h4>Inventory Sources</h4>
+        <button class="btn btn-primary mb-3" @onclick="NavigateToCreateInventory">Add Inventory Source</button>
+        <div class="table-responsive">
+            <table class="table table-striped">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Type</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var config in inventoryConfigs)
+                    {
+                        <tr>
+                            <td>@config.Name</td>
+                            <td>@config.Type</td>
+                            <td>
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => NavigateToEditInventory(config.Id)">Edit</button>
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteInventoryConfig(config.Id)">Delete</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<ReleaseWatchConfiguration> releaseConfigs = new();
+    private List<InventoryWatchConfiguration> inventoryConfigs = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadConfigs();
+    }
+
+    // The pages talk to the same services the API endpoints use, so there is no
+    // self-issued HTTP request (and no port to keep in sync) involved.
+    private async Task LoadConfigs()
+    {
+        releaseConfigs = await Configuration.GetReleaseWatchesAsync(CancellationToken.None);
+        inventoryConfigs = await Configuration.GetInventoryWatchesAsync(CancellationToken.None);
+    }
+
+    private async Task DeleteReleaseConfig(Guid id)
+    {
+        // Deleting a watch also discards the versions recorded for it.
+        await Configuration.DeleteReleaseWatchAsync(id, CancellationToken.None);
+
+        await LoadConfigs();
+    }
+
+    private async Task DeleteInventoryConfig(Guid id)
+    {
+        await Configuration.DeleteInventoryWatchAsync(id, CancellationToken.None);
+
+        await LoadConfigs();
+    }
+
+    private void NavigateToCreateRelease()
+    {
+        Navigation.NavigateTo("/configurations/releases/create");
+    }
+
+    private void NavigateToCreateInventory()
+    {
+        Navigation.NavigateTo("/configurations/inventory/create");
+    }
+
+    private void NavigateToEditRelease(Guid id)
+    {
+        Navigation.NavigateTo($"/configurations/releases/edit?id={id}");
+    }
+
+    private void NavigateToEditInventory(Guid id)
+    {
+        Navigation.NavigateTo($"/configurations/inventory/edit?id={id}");
+    }
+}

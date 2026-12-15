@@ -2,17 +2,17 @@ using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Core.Tests;
 
-public class OciWatchSourceTests
+public class OciReleaseSourceTests
 {
     [Fact]
-    public void OciWatchSource_Type_ReturnsOci()
+    public void OciReleaseSource_Type_ReturnsOci()
     {
         // Arrange
         var mockFactory = new TestHttpClientFactory();
-        var ociWatchSource = new OciWatchSource(mockFactory);
+        var ociReleaseSource = new OciReleaseSource(mockFactory);
 
         // Act
-        var type = ociWatchSource.Type;
+        var type = ociReleaseSource.Type;
 
         // Assert
         Assert.Equal("oci", type);

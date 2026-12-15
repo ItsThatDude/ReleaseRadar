@@ -2,17 +2,17 @@ using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Core.Tests;
 
-public class GitHubWatchSourceTests
+public class GitHubReleaseSourceTests
 {
     [Fact]
-    public void GitHubWatchSource_Type_ReturnsGithub()
+    public void GitHubReleaseSource_Type_ReturnsGithub()
     {
         // Arrange
         var mockFactory = new TestHttpClientFactory();
-        var githubWatchSource = new GitHubWatchSource(mockFactory);
+        var githubReleaseSource = new GitHubReleaseSource(mockFactory);
 
         // Act
-        var type = githubWatchSource.Type;
+        var type = githubReleaseSource.Type;
 
         // Assert
         Assert.Equal("github", type);

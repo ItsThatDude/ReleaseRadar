@@ -1,72 +1,61 @@
-using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.DependencyInjection;
-using ReleaseRadar.Core.Sources.Releases;
-using ReleaseRadar.Shared;
+using ReleaseRadar.ReleaseSources.Worker.Services;
 
 namespace ReleaseRadar.ReleaseSources.Worker;
 
 public class ReleaseWatchWorker : BackgroundService
 {
-    private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly IEnumerable<IReleaseSource> _releaseSources;
+    private readonly ReleaseScanService _scanService;
     private readonly ILogger<ReleaseWatchWorker> _logger;
+    private readonly TimeSpan _interval;
 
     public ReleaseWatchWorker(
-        IServiceScopeFactory serviceScopeFactory,
-        IEnumerable<IReleaseSource> releaseSources,
-        ILogger<ReleaseWatchWorker> logger)
+        ReleaseScanService scanService,
+        ILogger<ReleaseWatchWorker> logger,
+        IConfiguration configuration)
     {
-        _serviceScopeFactory = serviceScopeFactory;
-        _releaseSources = releaseSources;
+        _scanService = scanService;
         _logger = logger;
+        _interval = TimeSpan.FromMinutes(ReadIntervalMinutes(configuration));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        foreach(var source in _releaseSources)
-        {
-            _logger.LogInformation("Found release source {source}", source);
-        }
-
-        _logger.LogInformation("Starting Release Watcher...");
+        _logger.LogInformation("Starting Release Watcher every {Interval}...", _interval);
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            using IServiceScope scope = _serviceScopeFactory.CreateScope();
-
-            IReleaseWatchRepository _repository = scope.ServiceProvider.GetRequiredService<InMemoryReleaseWatchConfigurationRepository>();
-
-            var watches = await _repository.GetAllAsync(stoppingToken);
-
-            foreach(var watch in watches)
+            try
             {
-                // Check release sources for new releases
-                var releaseSource = _releaseSources.FirstOrDefault(s => s.Type == watch.Type);
-                if (releaseSource != null)
-                {
-                    _logger.LogInformation("Checking {watch} for source {source}", watch.Name, releaseSource);
-
-                    var events = await releaseSource.CheckAsync(watch, stoppingToken);
-
-                    foreach (var ev in events)
-                    {
-                        if(await _repository.IsNewAsync(watch.Id, ev.Version, stoppingToken))
-                        {
-                            _logger.LogInformation("New version detected: {Version}", ev.Version);
-
-                            await _repository.SaveEventAsync(watch.Id, ev, stoppingToken);
-                        }
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning("No release source found for type {Type}", watch.Type);
-                }
+                await _scanService.ScanAllAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                // A failed cycle must not take the worker down.
+                _logger.LogError("Release scan failed: {Message}", ex.Message);
             }
 
-            await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
+            try
+            {
+                await Task.Delay(_interval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
+    }
+
+    private static int ReadIntervalMinutes(IConfiguration configuration)
+    {
+        var minutes = configuration.GetValue<int?>("ReleaseRadar:ScanIntervalMinutes");
+
+        return minutes is null || minutes <= 0 ? 5 : minutes.Value;
     }
 }

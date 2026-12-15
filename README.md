@@ -6,34 +6,76 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 
 - Monitor GitHub repositories for new releases
 - Monitor OCI/Docker registries for new image tags
+- Monitor plain HTTP endpoints for releases
 - **New**: Monitor Kubernetes clusters for running images (inventory source)
+- **New**: API and UI that show newly detected versions, for both kinds of watch
+- **New**: Sign in for the watch forms, with a local account or an authorization-code provider
 
 ## Core Components
 
 ### 1. Web Application (`ReleaseRadar.Web`)
-- **Purpose**: The user interface for managing watch configurations and viewing release events
+- **Purpose**: The user interface for managing watch configurations and viewing new versions
 - **Technology**: ASP.NET Core Blazor Server
-- **Functionality**: 
+- **Functionality**:
   - Provides a web-based UI for managing watches
-  - Displays release events
+  - Serves the version APIs under `/api` (see [Version API](#version-api))
+  - Displays newly detected releases and inventory versions
   - Allows users to configure watch settings
+  - Signs browsers in, with a local account or an external provider (see [Sign-in](#sign-in))
+  - Hosts the background scan loop, so scans also happen while the web app runs
 
-### 2. Worker Service (`ReleaseRadar.Worker`)
-- **Purpose**: The background service that performs release monitoring
+Pages:
+
+| Page | Shows |
+| --- | --- |
+| `/configurations` | All release and inventory watches, with edit/delete actions |
+| `/releases` | Newly detected release versions, newest detection first |
+| `/inventory/versions` | Observed inventory versions plus what each image runs right now |
+| `/signin` | The sign-in page: the provider link and the password form |
+| `/openapi/v1.json` | The generated OpenAPI document for all of the routes below |
+
+### 2. Worker Services (`ReleaseRadar.ReleaseSources.Worker`, `ReleaseRadar.InventorySources.Worker`)
+- **Purpose**: The background services that perform release and inventory monitoring
 - **Technology**: .NET Generic Host Worker
 - **Functionality**:
-  - Periodically checks configured sources for new releases
-  - Uses dependency injection to load available release sources
-  - Maintains state of previously detected releases
-  - Runs every 5 minutes by default
+  - Periodically check configured watches for new versions (every 5 minutes by default, configurable through `ReleaseRadar:ScanIntervalMinutes`)
+  - Use dependency injection to load available sources
+  - Maintain state of previously detected versions so nothing is reported twice
+  - Share the scan logic (`ReleaseScanService` / `InventoryScanService`) with the web app's "scan now" endpoints
 
 ### 3. Data Layer (`ReleaseRadar.Data.EntityFramework`)
-- **Purpose**: Data persistence layer for watch configurations and release events
+- **Purpose**: Data persistence layer for watch configurations and detected versions
 - **Technology**: Entity Framework Core with PostgreSQL
 - **Functionality**:
   - Stores watch configurations
-  - Tracks release events and prevents duplicate notifications
+  - Tracks detected versions and prevents duplicate notifications
   - Provides repository patterns for data access
+
+Duplicate protection lives in the database as well as in the scan loop: unique indexes on
+`Releases (SourceId, Version)` and `InventoryVersions (SourceId, Name, Version)` make a
+second insert of the same version fail, which the repositories treat as "already known".
+
+### 4. Shared Layer (`ReleaseRadar.Shared`)
+- **Purpose**: Types and services used by both the web app and the workers
+- **Functionality**:
+  - View models for the wire (`ReleaseEventView`, `InventoryVersionView`) that join in the watch name
+  - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and order the stored versions
+  - `ScanSummary`, the outcome of one scan
+  - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
+
+## Version model
+
+`ReleaseEvent` was renamed to `Release`, and a version detected by a watch now carries:
+
+- `PublishedAt`: supplied by the source; can be much older than the detection (a source may
+  backfill releases published years ago)
+- `DetectedAt`: when this ReleaseRadar watch first saw the version
+
+"New" therefore means **detection order**: every feed and the "new versions" screens sort by
+`DetectedAt`, never by the version string (string sorting puts `v10` before `v2`).
+
+Inventory entries are `InventoryVersion` rows: an image `Name`, the `Version` in use, `DetectedAt`
+and the `SourceId` of the watch that observed them.
 
 ## Release Sources
 
@@ -55,6 +97,14 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
 
+### HTTP Release Source (`HttpReleaseSource`)
+- **Type**: `http` (implemented by subclasses)
+- **Purpose**: Monitors HTTP endpoints for releases
+- **Parameters**:
+  - `url`: HTTP endpoint URL to check for releases
+  - `version`: Version range to filter (e.g., "*.*")
+  - `includePrerelease`: "true" or "false" to include pre-releases
+
 ### Kubernetes Inventory Source (`KubernetesInventorySource`)
 - **Type**: `kubernetes`
 - **Purpose**: Monitors Kubernetes cluster for currently running images (inventory)
@@ -64,22 +114,131 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `namespace`: Kubernetes namespace to check (default: "default")
   - `includePrerelease`: "true" or "false" to include pre-releases
 
+## Version API
+
+All routes live under `/api`. `PUT` and `DELETE` take `watchId`, and both release and inventory
+watches have the same shape. Deleting a watch also deletes the versions recorded for it.
+
+Reading is open to everyone. The routes that change something - create, replace, delete a watch, and
+both scan routes - need a signed-in session; see [Sign-in](#sign-in).
+
+| Method | Route | Notes |
+| --- | --- | --- |
+| `GET` | `/api/sources/releases/types` | Registered release source types |
+| `POST` | `/api/sources/releases` | Create a release watch, returns `Location` |
+| `PUT` | `/api/sources/releases/{watchId}` | Replace a release watch |
+| `DELETE` | `/api/sources/releases/{watchId}` | Delete a release watch and its versions |
+| `GET` | `/api/sources/releases` | Every release watch |
+| `GET` | `/api/sources/releases/{watchId}` | One release watch |
+| `POST` | `/api/releases/scan` | Scan every release watch now, returns a `ScanSummary` |
+| `POST` | `/api/releases/scan/{watchId}` | Scan one release watch |
+| `GET` | `/api/releases?take=10&skip=0` | Recently detected releases, newest detection first |
+| `GET` | `/api/releases/latest` | One row per watch: the newest version that watch has seen |
+| `GET` | `/api/releases/{watchId}` | Recently detected releases for one watch |
+| `GET` | `/api/releases/{watchId}/latest` | Newest detected release for one watch |
+| `GET` | `/api/sources/inventory/types` | Registered inventory source types |
+| `POST` \| `PUT` \| `DELETE` | `/api/sources/inventory[/{watchId}]` | Create / replace / delete an inventory watch |
+| `GET` | `/api/sources/inventory[/{watchId}]` | Every inventory watch, or one |
+| `POST` | `/api/inventory/versions/scan[/{watchId}]` | Scan inventory watches now |
+| `GET` | `/api/inventory/versions[?take=&skip=]` | Observed versions, newest detection first |
+| `GET` | `/api/inventory/versions/current` | One row per watched image: the version in use |
+
+## Sign-in
+
+The watch forms are for signed-in browsers. Everything that only reads - `/releases`,
+`/inventory/versions`, and every `GET` under `/api` - stays open to whoever asks.
+
+Two ways to sign in. They are configured separately, and both end in the same session cookie
+(`ReleaseRadar.Session`), so the rest of the application only has to know about that cookie.
+
+- **Local accounts** - `Auth.Accounts[]` with `SignIn`, `DisplayName` and `Password`. The configured
+  password is hashed when the application starts and only the hash is kept; if the configured value is
+  not already a hash, the startup log prints the hashed form to put in the configuration instead. An
+  empty `Password` leaves that account out, which is how local sign-in is switched off.
+- **External provider** - `Auth.External` with a client id and secret and the three authorization-code
+  endpoints, plus scopes, PKCE and the two claim paths. Any authorization-code provider fits, since all
+  three endpoints come from the configuration. An empty `ClientId` switches external sign-in off.
+
+```json
+"Auth": {
+  "SessionMinutes": 480,
+  "CookieSecure": true,
+  "Accounts": [
+    {
+      "SignIn": "ops",
+      "DisplayName": "Ops",
+      "Password": "AQAAAAIAAYagAAAAE...the hash the startup log suggests..."
+    }
+  ],
+  "External": {
+    "DisplayName": "corp SSO",
+    "ClientId": "release-radar",
+    "ClientSecret": "...",
+    "AuthorizationEndpoint": "https://idp.example/authorize",
+    "TokenEndpoint": "https://idp.example/token",
+    "UserInformationEndpoint": "https://idp.example/userinfo",
+    "UsePkce": true,
+    "Scopes": [ "openid" ],
+    "IdClaimPath": "sub",
+    "DisplayNameClaimPath": "name"
+  }
+}
+```
+
+| Route | Notes |
+| --- | --- |
+| `GET /configurations` | An unsigned browser is sent to `/signin?return=/configurations` |
+| `GET /signin` | The sign-in page: the provider link and the password form |
+| `POST /signin/password` | The form target; on a match mints the session cookie and redirects to `return` |
+| `GET /signin/external` | Starts the provider flow, with PKCE when `UsePkce` |
+| `GET /signin/external/callback` | Where the provider sends the browser back; this is the callback URL to register with it |
+| `GET /signin/signout` | Drops the session cookie |
+
+An API client that is not signed in gets `401` with a `problem+json` body from the routes above, never
+a redirect into the sign-in page. The generated OpenAPI document does not list those `401`s: the check
+lives in the handlers, not in the route metadata.
+
+`CookieSecure` controls the `Secure` attribute of the session cookie: `true` needs the browser to reach
+the application over https, which is why the development configuration turns it off. The provider's
+`redirect_uri` is built from the incoming request for the same reason: behind a proxy that terminates
+https, the forwarded headers have to reach the application or the callback URL it registers comes out
+as `http://`. Signing out clears the cookie in the browser; a cookie value that was already handed over
+stays usable until it expires.
+
 ## Architecture
 
 The system follows a plugin-based architecture where:
-1. The Worker service discovers available `IReleaseSource` and `IInventorySource` implementations at startup
+1. `SourceRegistration` discovers every `IReleaseSource` and `IInventorySource` implementation in the loaded assemblies at startup (the implementations live in `ReleaseRadar.Core`, not in the entry assembly)
 2. Each watch configuration specifies a source type
-3. When the worker runs, it checks each configured watch using the appropriate source
-4. New releases are stored in the repository to avoid duplicate notifications
+3. When a scan runs, each configured watch is checked using the appropriate source
+4. New versions are stored in the repository to avoid duplicate notifications
 5. The Web application provides a UI to manage configurations and view results
 
-The system is designed to be extensible - new source types can be added by implementing the `IReleaseSource` or `IInventorySource` interface and registering them with the dependency injection container.
+The system is designed to be extensible - new source types can be added by implementing the
+`IReleaseSource` or `IInventorySource` interface; both the web app and the workers pick them up.
 
 ## Getting Started
 
-1. Configure your release sources in `src/ReleaseRadar.Worker/Program.cs`
-2. Run the worker service to start monitoring
-3. Access the web UI to view release events and manage watches
+1. Point `ReleaseRadar.Web` at a PostgreSQL instance (see `src/ReleaseRadar.Web/appsettings.json`)
+2. Apply the migrations: `dotnet ef database update -p src/ReleaseRadar.Data.EntityFramework -s src/ReleaseRadar.Web`
+3. Run the web app: `dotnet run --project src/ReleaseRadar.Web`. It serves the UI, the API and the
+   periodic scan loop.
+4. Sign in. The development configuration has an account `demo` with password `demo-password`
+   (`appsettings.Development.json`); anywhere else, put accounts under `Auth.Accounts` or a provider
+   under `Auth.External`.
+5. Add watches in the UI (`/configurations`) or with `POST /api/sources/releases` /
+   `POST /api/sources/inventory`
+5. Trigger a scan right away with `POST /api/releases/scan` or `POST /api/inventory/versions/scan`,
+   otherwise the loop runs on its interval
+
+The standalone workers can be run separately. They keep their watch list in memory and seed it
+from the web app's API.
+
+## Tests
+
+`dotnet test ReleaseRadar.slnx` runs `ReleaseRadar.Core.Tests` (the source implementations and
+the version model) and `ReleaseRadar.Shared.Tests` (deduplication, `DetectedAt` ordering, paging,
+feed shaping, source registration).
 
 ## Kubernetes Integration
 

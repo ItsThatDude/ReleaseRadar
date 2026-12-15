@@ -1,0 +1,107 @@
+@page "/configurations/inventory/create"
+@rendermode InteractiveServer
+@using ReleaseRadar.Core.Sources.Inventory
+@using ReleaseRadar.Web.Components
+@using ReleaseRadar.Web.Services
+@inject IConfigurationService Configuration
+@inject NavigationManager Navigation
+
+<h3>Create Inventory Source</h3>
+
+<div class="row">
+    <div class="col-md-6">
+        <div class="mb-3">
+            <label for="name" class="form-label">Name</label>
+            <input type="text" class="form-control" id="name" @bind="newConfig.Name" />
+        </div>
+        <div class="mb-3">
+            <label for="type" class="form-label">Type</label>
+            <select class="form-select" id="type" @onchange="OnTypeChanged">
+                <option value="">Select type</option>
+                @foreach (var type in availableTypes)
+                {
+                    <option value="@type">@type</option>
+                }
+            </select>
+        </div>
+        @if (!string.IsNullOrEmpty(newConfig.Type))
+        {
+            <div class="mb-3">
+                <h6>Parameters</h6>
+                @foreach (var param in SourceParameters.ForInventorySource(newConfig.Type))
+                {
+                    <div class="mb-2">
+                        <label for="param-@param.Key" class="form-label">@param.Value</label>
+                        <input type="text" class="form-control" id="param-@param.Key" @bind="newConfig.Parameters[param.Key]" />
+                    </div>
+                }
+            </div>
+        }
+        @if (validationError is not null)
+        {
+            <div class="alert alert-warning mb-3">@validationError</div>
+        }
+        <div class="d-flex justify-content-between">
+            <button class="btn btn-secondary" @onclick="Cancel">Cancel</button>
+            <button class="btn btn-primary" @onclick="Save">Save</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    private InventoryWatchConfiguration newConfig = new()
+    {
+        Parameters = new Dictionary<string, string>()
+    };
+
+    private List<string> availableTypes = new();
+    private string? validationError = null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The choices come from the registered IInventorySource implementations.
+        availableTypes = await Configuration.GetInventorySourceTypesAsync(CancellationToken.None);
+    }
+
+    private async Task Save()
+    {
+        var name = newConfig.Name?.Trim() ?? string.Empty;
+        var parameters = newConfig.Parameters
+            .Select(entry => (entry.Key, entry.Value.Trim()))
+            .ToDictionary(entry => entry.Item1, entry => entry.Item2);
+
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(newConfig.Type) || parameters.Count == 0)
+        {
+            validationError = "A name, a type and every parameter value are required.";
+            return;
+        }
+
+        validationError = null;
+
+        await Configuration.CreateInventoryWatchAsync(new InventoryWatchConfiguration
+        {
+            Name = name,
+            Type = newConfig.Type!,
+            Parameters = parameters
+        }, CancellationToken.None);
+
+        Navigation.NavigateTo("/configurations");
+    }
+
+    private void Cancel()
+    {
+        Navigation.NavigateTo("/configurations");
+    }
+
+    private void OnTypeChanged(ChangeEventArgs e)
+    {
+        newConfig.Type = e.Value?.ToString() ?? string.Empty;
+        newConfig.Parameters = new Dictionary<string, string>();
+
+        // The new type decides which fields the form has to offer.
+        foreach (var key in SourceParameters.ForInventorySource(newConfig.Type).Keys)
+        {
+            newConfig.Parameters[key] = string.Empty;
+        }
+    }
+}

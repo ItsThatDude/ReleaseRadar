@@ -1,0 +1,83 @@
+@page "/releases"
+@rendermode InteractiveServer
+@using ReleaseRadar.ReleaseSources.Worker.Services
+@using ReleaseRadar.Shared
+@inject ReleaseFeedService Feed
+@inject ReleaseScanService ScanService
+
+<h3>New Versions</h3>
+
+<div class="d-flex align-items-center mb-3">
+    <small class="text-secondary">Loaded @loadedAt.ToString("HH:mm:ss") &mdash; watches are scanned every few minutes</small>
+    <span class="flex-grow"></span>
+    <button class="btn btn-sm btn-outline-secondary ms-3" @onclick="LoadAsync">Refresh</button>
+    <button class="btn btn-sm btn-outline-primary ms-2" @onclick="ScanNowAsync">Scan now</button>
+    @if (!string.IsNullOrEmpty(lastScan))
+    {
+        <span class="ms-2 text-secondary">@lastScan</span>
+    }
+</div>
+
+@if (events.Count == 0)
+{
+    <p class="text-secondary">No versions recorded yet. Use <em>Scan now</em> to check every configured watch.</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>Watch</th>
+                    <th>Version</th>
+                    <th>Detected</th>
+                    <th>Published</th>
+                    <th>Link</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var ev in events)
+                {
+                    <tr>
+                        <td>@ev.WatchName</td>
+                        <td><strong>@ev.Version</strong></td>
+                        <td>@ev.DetectedAt.ToLocalTime().ToString("dd MMM yyyy HH:mm")</td>
+                        <td>@ev.PublishedAt.ToLocalTime().ToString("dd MMM yyyy")</td>
+                        <td>
+                            @if (!string.IsNullOrEmpty(ev.Url))
+                            {
+                                <a href="@ev.Url" target="_blank" rel="noopener">open</a>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private List<ReleaseEventView> events = new();
+    private DateTimeOffset loadedAt = DateTimeOffset.UtcNow;
+    private string? lastScan;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        events = await Feed.GetRecentAsync(null, 50, 0, CancellationToken.None);
+        loadedAt = DateTimeOffset.UtcNow;
+    }
+
+    private async Task ScanNowAsync()
+    {
+        var summary = await ScanService.ScanAllAsync(CancellationToken.None);
+
+        lastScan = $"{summary.NewEntries} new across {summary.Watches} watches";
+
+        await LoadAsync();
+    }
+}

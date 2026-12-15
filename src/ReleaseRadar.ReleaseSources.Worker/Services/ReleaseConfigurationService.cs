@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using ReleaseRadar.Core.Sources.Releases;
 using System.Text.Json;
 
@@ -7,47 +8,45 @@ namespace ReleaseRadar.ReleaseSources.Worker.Services;
 public class ReleaseConfigurationService : IReleaseConfigurationService
 {
     private readonly HttpClient _httpClient;
-    private readonly string? _webApiUrl;
-    private readonly bool _useDatabaseDirectly;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<ReleaseConfigurationService> _logger;
 
-    public ReleaseConfigurationService(HttpClient httpClient, IConfiguration configuration)
+    public ReleaseConfigurationService(
+        HttpClient httpClient,
+        IConfiguration configuration,
+        ILogger<ReleaseConfigurationService> logger)
     {
         _httpClient = httpClient;
-        // Check if we should use web API or database directly
-        _webApiUrl = configuration["ReleaseRadar:WebApiUrl"];
-        _useDatabaseDirectly = string.IsNullOrEmpty(_webApiUrl);
+        _configuration = configuration;
+        _logger = logger;
     }
 
     public async Task<IEnumerable<ReleaseWatchConfiguration>> GetConfigurationsAsync(CancellationToken cancellationToken)
     {
-        if (_useDatabaseDirectly)
+        var webApiUrl = _configuration.GetValue<string>("ReleaseRadar:WebApiUrl");
+
+        if (string.IsNullOrEmpty(webApiUrl))
         {
-            // In integrated mode, we'd access the database directly
-            // For now, just return an empty list since we can't access the database directly
-            return await Task.FromResult<IEnumerable<ReleaseWatchConfiguration>>(new List<ReleaseWatchConfiguration>());
+            _logger.LogInformation("No ReleaseRadar:WebApiUrl configured, so there are no watches to load");
+            return [];
         }
-        else
+
+        try
         {
-            // In standalone mode, fetch from web API
-            try
+            var response = await _httpClient.GetAsync("api/sources/releases", cancellationToken);
+            response.EnsureSuccessStatusCode();
+
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
+
+            return JsonSerializer.Deserialize<List<ReleaseWatchConfiguration>>(content, new JsonSerializerOptions
             {
-                var response = await _httpClient.GetAsync($"{_webApiUrl}/api/ReleaseWatchConfigurations/releases", cancellationToken);
-                response.EnsureSuccessStatusCode();
-                
-                var content = await response.Content.ReadAsStringAsync(cancellationToken);
-                var configurations = JsonSerializer.Deserialize<IEnumerable<ReleaseWatchConfiguration>>(content, new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                });
-                
-                return configurations ?? new List<ReleaseWatchConfiguration>();
-            }
-            catch (Exception ex)
-            {
-                // Log error and return empty list or throw
-                Console.WriteLine($"Error fetching configurations from web API: {ex.Message}");
-                return await Task.FromResult<IEnumerable<ReleaseWatchConfiguration>>(new List<ReleaseWatchConfiguration>());
-            }
+                PropertyNameCaseInsensitive = true
+            }) ?? [];
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Error fetching watch configurations from {WebApiUrl}: {Message}", webApiUrl, ex.Message);
+            return [];
         }
     }
 }

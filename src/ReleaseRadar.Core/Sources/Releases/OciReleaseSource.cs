@@ -9,7 +9,7 @@ public class OciReleaseSource : HttpReleaseSource
     public OciReleaseSource(IHttpClientFactory clientFactory)
         : base(clientFactory) {}
 
-    public override async Task<IReadOnlyList<ReleaseEvent>> CheckAsync(
+    public override async Task<IReadOnlyList<Release>> CheckAsync(
         ReleaseWatchConfiguration config,
         CancellationToken token)
     {
@@ -37,7 +37,7 @@ public class OciReleaseSource : HttpReleaseSource
         }
 
         return linq
-            .Select(tag => new ReleaseEvent
+            .Select(tag => new Release
             {
                 Version = tag,
                 PublishedAt = DateTimeOffset.UtcNow,

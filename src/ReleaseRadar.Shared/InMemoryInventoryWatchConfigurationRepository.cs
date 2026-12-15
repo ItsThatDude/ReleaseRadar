@@ -2,46 +2,72 @@ using ReleaseRadar.Core.Sources.Inventory;
 
 namespace ReleaseRadar.Shared;
 
-public class InMemoryInventoryWatchConfigurationRepository : IInventoryWatchRepository
+public class InMemoryInventoryWatchConfigurationRepository
+    : InMemoryEntityRepository<InventoryWatchConfiguration, Guid>, IInventoryWatchRepository
 {
-    private readonly List<InventoryWatchConfiguration> _watches;
     private readonly Dictionary<Guid, List<InventoryVersion>> _versions;
 
     public InMemoryInventoryWatchConfigurationRepository(List<InventoryWatchConfiguration> watches)
+        : base(watches)
     {
-        _watches = watches;
         _versions = new Dictionary<Guid, List<InventoryVersion>>();
     }
 
-    public Task<List<InventoryWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)
+    public Task<bool> IsNewVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)
     {
-        return Task.FromResult(_watches);
-    }
-
-    public Task<InventoryWatchConfiguration?> GetAsync(Guid id, CancellationToken stoppingToken)
-    {
-        throw new NotImplementedException();
-    }
-
-    public Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)
-    {
-        if (!_versions.ContainsKey(id))
-        {
-            _versions[id] = new List<InventoryVersion>();
-            return Task.FromResult(true);
-        }
-
-        return Task.FromResult(!_versions[id].Any(v => v.Version == version));
+        return Task.FromResult(!VersionsFor(id).Any(v => v.Name == version.Name && v.Version == version.Version));
     }
 
     public Task SaveVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)
     {
-        if (!_versions.ContainsKey(id))
+        version.SourceId = id;
+
+        if (version.Id == Guid.Empty)
         {
-            _versions[id] = new List<InventoryVersion>();
+            version.Id = Guid.NewGuid();
         }
 
-        _versions[id].Add(version);
+        if (version.DetectedAt == default)
+        {
+            version.DetectedAt = DateTimeOffset.UtcNow;
+        }
+
+        if (!_versions.TryGetValue(id, out var versions))
+        {
+            versions = new List<InventoryVersion>();
+            _versions[id] = versions;
+        }
+
+        versions.Add(version);
+
         return Task.CompletedTask;
+    }
+
+    public Task<List<InventoryVersion>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
+    {
+        var all = watchId.HasValue
+            ? VersionsFor(watchId.Value)
+            : _versions.Values.SelectMany(x => x).ToList();
+
+        var query = all.OrderByDescending(v => v.DetectedAt).Skip(Math.Max(skip, 0));
+
+        if (take > 0)
+        {
+            query = query.Take(take);
+        }
+
+        return Task.FromResult(query.ToList());
+    }
+
+    public Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)
+    {
+        _versions.Remove(watchId);
+
+        return Task.CompletedTask;
+    }
+
+    private List<InventoryVersion> VersionsFor(Guid id)
+    {
+        return _versions.TryGetValue(id, out var versions) ? versions : new List<InventoryVersion>();
     }
 }

@@ -10,7 +10,7 @@ public class GitHubReleaseSource : HttpReleaseSource
     public GitHubReleaseSource(IHttpClientFactory clientFactory)
         : base(clientFactory) {}
 
-    public override async Task<IReadOnlyList<ReleaseEvent>> CheckAsync(
+    public override async Task<IReadOnlyList<Release>> CheckAsync(
         ReleaseWatchConfiguration config,
         CancellationToken token)
     {
@@ -38,7 +38,7 @@ public class GitHubReleaseSource : HttpReleaseSource
         }
 
         return linq
-            .Select(r => new ReleaseEvent
+            .Select(r => new Release
             {
                 Version = r.TagName,
                 PublishedAt = r.PublishedAt,

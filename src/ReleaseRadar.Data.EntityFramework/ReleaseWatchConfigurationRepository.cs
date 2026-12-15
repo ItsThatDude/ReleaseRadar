@@ -1,9 +1,10 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Data.EntityFramework;
 
-public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseWatchConfiguration, Guid>
+public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseWatchConfiguration, Guid>, IReleaseWatchRepository
 {
     public ReleaseWatchConfigurationRepository(ReleaseRadarDbContext dbContext)
         : base(dbContext)
@@ -18,5 +19,76 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
     public override Task<ReleaseWatchConfiguration?> GetAsync(Guid id, CancellationToken stoppingToken)
     {
         return DbContext.ReleaseWatchConfigurations.FirstOrDefaultAsync(x => x.Id == id, stoppingToken);
+    }
+
+    public async Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)
+    {
+        return !await DbContext.Releases
+            .AnyAsync(ev => ev.SourceId == id && ev.Version == version, stoppingToken);
+    }
+
+    public async Task SaveEventAsync(Guid id, Release ev, CancellationToken stoppingToken)
+    {
+        ev.SourceId = id;
+
+        if (ev.Id == Guid.Empty)
+        {
+            ev.Id = Guid.NewGuid();
+        }
+
+        if (ev.DetectedAt == default)
+        {
+            ev.DetectedAt = DateTimeOffset.UtcNow;
+        }
+
+        DbContext.Releases.Add(ev);
+
+        try
+        {
+            await DbContext.SaveChangesAsync(stoppingToken);
+        }
+        catch (Exception ex) when (IsUniqueViolation(ex))
+        {
+            // Another scan recorded the same version first; the unique index on
+            // (SourceId, Version) is what keeps the feed free of duplicates.
+        }
+    }
+
+    public async Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
+    {
+        var query = DbContext.Releases.AsQueryable();
+
+        if (watchId.HasValue)
+        {
+            query = query.Where(ev => ev.SourceId == watchId);
+        }
+
+        // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and
+        // keeps the paging order stable.
+        query = query.OrderByDescending(ev => ev.DetectedAt)
+            .ThenByDescending(ev => ev.PublishedAt)
+            .Skip(Math.Max(skip, 0));
+
+        if (take > 0)
+        {
+            query = query.Take(take);
+        }
+
+        return await query.ToListAsync(stoppingToken);
+    }
+
+    public async Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)
+    {
+        await DbContext.Releases
+            .Where(ev => ev.SourceId == watchId)
+            .ExecuteDeleteAsync(stoppingToken);
+    }
+
+    private static bool IsUniqueViolation(Exception exception)
+    {
+        var inner = exception.InnerException ?? exception;
+        var postgres = inner is PostgresException pg ? pg : null;
+
+        return postgres?.SqlState == PostgresErrorCodes.UniqueViolation;
     }
 }
