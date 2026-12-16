@@ -1,8 +1,8 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace ReleaseRadar.Web.Services.Auth;
 
@@ -44,9 +44,9 @@ public static class SignInEndpoints
         return TypedResults.Redirect(SignInGuard.LocalRedirectTo(form["return"]));
     }
 
-    /// /signin/external starts the provider flow, and the callback below finishes it. The path is the
-    /// one to register with the provider, along with the client id and secret. The challenge answers the
-    /// redirect to the provider itself, so this handler only asks for it.
+    /// /signin/external starts the provider flow. The challenge answers the redirect to the provider itself,
+    /// so this handler only asks for it, and carries where the browser should be sent once the provider is
+    /// done with it.
     public static async Task ExternalFlow(HttpContext http)
     {
         await http.ChallengeAsync(
@@ -54,46 +54,39 @@ public static class SignInEndpoints
             new AuthenticationProperties { RedirectUri = SignInGuard.ReturnTo(http.Request) });
     }
 
-    /// Where the provider sends the browser back with a code. The external scheme answers this path
-    /// itself, so this endpoint is the fallback for the case where it only produced a principal and left
-    /// the session to be minted: sign the browser in and go on to the watch list.
-    public static async Task<Results<RedirectHttpResult, ProblemHttpResult>> ExternalCallback(
-        AuthSettings settings,
+    /// Where the provider sends the browser back with a code. The external scheme answers this path itself -
+    /// the middleware hands the callback path to any scheme that can answer a path, and it is the one that
+    /// mints the session, see <see cref="ExternalSignin"/> - so this endpoint only sees the requests that
+    /// scheme declined: a callback that is not an exchange at all, a consent screen the user turned down.
+    /// Either way there is no account to sign in.
+    public static Results<RedirectHttpResult, ProblemHttpResult> ExternalCallback(
         HttpContext http)
     {
-        if (SignInGuard.IsSignedIn(http))
-        {
-            return TypedResults.Redirect(SignInGuard.ManagementRoute);
-        }
+        return SignInGuard.IsSignedIn(http)
+            ? TypedResults.Redirect(SignInGuard.ManagementRoute)
+            : ProviderDidNotIdentify();
+    }
 
-        var principal = (await http.AuthenticateAsync(AuthSettings.ExternalScheme)).Principal;
+    /// The answer a browser gets when the provider flow produced no account: either the provider refused the
+    /// exchange or it never looked like one. Same answer either way, since both mean the flow has to start
+    /// again.
+    public static ProblemHttpResult ProviderDidNotIdentify()
+    {
+        return TypedResults.Problem(
+            title: "Provider did not identify this browser",
+            detail: "The authorization code was not exchanged for an account. Start the flow again at /signin.",
+            statusCode: StatusCodes.Status401Unauthorized);
+    }
 
-        if (principal is null)
-        {
-            return TypedResults.Problem(
-                title: "Provider did not identify this browser",
-                detail: "The authorization code was not exchanged for an account. Start the flow again at /signin.",
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        var signInId = AuthSettings.SignInIdOf(principal);
-
-        if (string.IsNullOrEmpty(signInId))
-        {
-            // Nothing the session could be named after, which is a configuration problem rather than
-            // the browser's: the claim path does not match what this provider answers with.
-            return TypedResults.Problem(
-                title: "Provider named no account",
-                detail: "No claim held an account name. Check Auth.External.IdClaimPath against this provider.",
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        await SignInAsync(
-            http,
-            AuthSettings.CreatePrincipal(signInId, principal.FindFirst(AuthSettings.DisplayNameClaim)?.Value),
-            settings);
-
-        return TypedResults.Redirect(SignInGuard.ManagementRoute);
+    /// The answer when the provider exchanged the code but named no one: the claim paths this deployment
+    /// configured do not match what this provider answers with, which is a configuration problem rather than
+    /// the browser's, so the detail says which setting to look at.
+    public static ProblemHttpResult ProviderNamedNoAccount()
+    {
+        return TypedResults.Problem(
+            title: "Provider named no account",
+            detail: "No claim held an account name. Check Auth.External.IdClaimPath against this provider.",
+            statusCode: StatusCodes.Status401Unauthorized);
     }
 
     /// Drops the session cookie, so the browser is unsigned again.
@@ -103,9 +96,12 @@ public static class SignInEndpoints
         http.Response.Redirect(AuthSettings.SignInPath);
     }
 
-    /// The session the cookie is minted with. Both sign-in modes go through the session scheme, which
-    /// is what turns a set of claims into a cookie and back again.
-    private static async Task SignInAsync(HttpContext http, ClaimsPrincipal principal, AuthSettings settings)
+    /// The session the cookie is minted with. Both sign-in modes go through the session scheme, which is
+    /// what turns a set of claims into a cookie and back again, and both of them mint the same two claims.
+    internal static async Task SignInAsync(
+        HttpContext http,
+        ClaimsPrincipal principal,
+        AuthSettings settings)
     {
         await http.SignInAsync(
             AuthSettings.SessionScheme,

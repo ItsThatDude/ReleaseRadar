@@ -4,6 +4,7 @@
     <Project Path="src/ReleaseRadar.Core/ReleaseRadar.Core.csproj" />
     <Project Path="src/ReleaseRadar.Data.EntityFramework/ReleaseRadar.Data.EntityFramework.csproj" />
     <Project Path="src/ReleaseRadar.Shared.Tests/ReleaseRadar.Shared.Tests.csproj" />
+    <Project Path="src/ReleaseRadar.Web.Tests/ReleaseRadar.Web.Tests.csproj" />
     <Project Path="src/ReleaseRadar.Shared/ReleaseRadar.Shared.csproj" />
     <Project Path="src/ReleaseRadar.Web/ReleaseRadar.Web.csproj" />
     <Project Path="src/ReleaseRadar.ReleaseSources.Worker/ReleaseRadar.ReleaseSources.Worker.csproj" />

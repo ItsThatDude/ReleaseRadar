@@ -1,0 +1,304 @@
+using Microsoft.AspNetCore.Http;
+using ReleaseRadar.Core.Sources.Inventory;
+using ReleaseRadar.Core.Sources.Releases;
+using ReleaseRadar.Web.Services.Auth;
+
+namespace ReleaseRadar.Web.Tests;
+
+public class WatchEndpointAccessTests
+{
+    // The id the seeded watches are addressed by, since the routes carry one. The in-memory repository keeps
+    // the id it is handed, so a test says which watch it is talking about.
+    private static readonly Guid WatchId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+
+    private static ReleaseWatchConfiguration NginxWatch()
+    {
+        return new ReleaseWatchConfiguration
+        {
+            Id = WatchId,
+            Name = "nginx watch",
+            Type = "fake",
+            Parameters = new Dictionary<string, string> { ["version"] = "9.4.0" },
+        };
+    }
+
+    private static InventoryWatchConfiguration HomeCluster()
+    {
+        return new InventoryWatchConfiguration
+        {
+            Id = WatchId,
+            Name = "home cluster",
+            Type = "fake",
+            Parameters = new Dictionary<string, string> { ["name"] = "nginx", ["version"] = "1.29.0" },
+        };
+    }
+
+    private static async Task<string> SignedIn(SigninTestApp app)
+    {
+        return await app.SessionCookieOfSignedInBrowser(AuthFixtures.SignIn, AuthFixtures.RightPassword);
+    }
+
+    [Fact]
+    public async Task The_recorded_versions_are_read_by_anyone()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var answer = await app.Get("/api/releases");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)answer.StatusCode);
+        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(answer));
+    }
+
+    [Fact]
+    public async Task The_watch_configurations_are_read_by_anyone()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var list = await app.Get("/api/sources/releases");
+        var byId = await app.Get($"/api/sources/releases/{WatchId}");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)list.StatusCode);
+        Assert.Contains("nginx watch", await SigninTestApp.ValuesOfAsync(list, "name"));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)byId.StatusCode);
+        Assert.Equal("nginx watch", await SigninTestApp.FieldOfAsync(byId, "name"));
+    }
+
+    [Fact]
+    public async Task The_source_types_are_listed_without_a_session()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly());
+
+        var answer = await app.Get("/api/sources/releases/types");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)answer.StatusCode);
+        Assert.Contains("fake", await SigninTestApp.StringsOfAsync(answer));
+    }
+
+    [Fact]
+    public async Task A_watch_cannot_be_created_without_a_session()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly());
+
+        var created = await app.PostJson("/api/sources/releases", """{"name":"nginx watch","type":"fake"}""");
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)created.StatusCode);
+        Assert.Contains("application/problem+json", SigninTestApp.ContentTypeOf(created));
+        Assert.Contains("Sign in first", await SigninTestApp.BodyOfAsync(created));
+        Assert.False(SigninTestApp.SetsSessionCookie(created));
+
+        // Nothing was written: the list is as empty as it was.
+        Assert.Empty(await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
+    }
+
+    [Fact]
+    public async Task A_watch_cannot_be_changed_without_a_session()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var updated = await app.PutJson(
+            $"/api/sources/releases/{WatchId}",
+            """{"name":"renamed","type":"fake"}""");
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)updated.StatusCode);
+        Assert.Contains("Sign in first", await SigninTestApp.BodyOfAsync(updated));
+
+        // Still the watch it was.
+        Assert.Equal("nginx watch", await SigninTestApp.FieldOfAsync(await app.Get($"/api/sources/releases/{WatchId}"), "name"));
+    }
+
+    [Fact]
+    public async Task A_watch_cannot_be_deleted_without_a_session()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var deleted = await app.Delete($"/api/sources/releases/{WatchId}");
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)deleted.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (int)(await app.Get($"/api/sources/releases/{WatchId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_scan_cannot_be_asked_for_without_a_session()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()], [HomeCluster()]);
+
+        var releaseScan = await app.PostJson("/api/releases/scan", "{}");
+        var oneReleaseWatch = await app.PostJson($"/api/releases/scan/{WatchId}", "{}");
+        var inventoryScan = await app.PostJson("/api/inventory/versions/scan", "{}");
+        var oneInventoryWatch = await app.PostJson($"/api/inventory/versions/scan/{WatchId}", "{}");
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)releaseScan.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)oneReleaseWatch.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)inventoryScan.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)oneInventoryWatch.StatusCode);
+
+        // And nothing got scanned into the store either.
+        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(await app.Get("/api/releases")));
+        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(await app.Get("/api/inventory/versions")));
+    }
+
+    [Fact]
+    public async Task The_api_answers_a_problem_and_the_page_answers_a_redirect()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly());
+
+        // Both are signed-out answers to the same thing, one to an API client that cannot follow a redirect,
+        // one to a browser that can. Neither one is a 401 with a redirect in it, or a redirect to an API
+        // client: the two audiences get the answer that works for them.
+        var api = await app.PostJson("/api/sources/releases", """{"name":"nginx watch","type":"fake"}""");
+        var page = await app.Get(SignInGuard.ManagementRoute);
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)api.StatusCode);
+        Assert.Contains("application/problem+json", SigninTestApp.ContentTypeOf(api));
+        Assert.Equal(StatusCodes.Status302Found, (int)page.StatusCode);
+        Assert.Equal($"{AuthSettings.SignInPath}?return=%2Fconfigurations", SigninTestApp.LocationOf(page));
+    }
+
+    [Fact]
+    public async Task A_cookie_that_is_not_a_session_is_answered_like_no_cookie_at_all()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var forged = $"{AuthSettings.SessionCookie}=not-a-session";
+
+        var created = await app.PostJson("/api/sources/releases", """{"name":"nginx watch","type":"fake"}""", cookies: forged);
+        var forms = await app.Get(SignInGuard.ManagementRoute, cookies: forged);
+        var releases = await app.Get("/api/releases");
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)created.StatusCode);
+        Assert.Equal(StatusCodes.Status302Found, (int)forms.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (int)releases.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_create_a_watch()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly());
+
+        var created = await app.PostJson(
+            "/api/sources/releases",
+            """{"name":"nginx watch","type":"fake","parameters":{"version":"9.4.0"}}""",
+            cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status201Created, (int)created.StatusCode);
+        Assert.Contains("/api/sources/releases/", SigninTestApp.LocationOf(created));
+        Assert.Contains("nginx watch", await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_change_a_watch()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var updated = await app.PutJson(
+            $"/api/sources/releases/{WatchId}",
+            """{"name":"renamed","type":"fake"}""",
+            cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)updated.StatusCode);
+        Assert.Equal("renamed", await SigninTestApp.FieldOfAsync(await app.Get($"/api/sources/releases/{WatchId}"), "name"));
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_delete_a_watch()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var deleted = await app.Delete($"/api/sources/releases/{WatchId}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)deleted.StatusCode);
+        Assert.Equal(StatusCodes.Status404NotFound, (int)(await app.Get($"/api/sources/releases/{WatchId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_ask_for_a_scan()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var scan = await app.PostJson("/api/releases/scan", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)scan.StatusCode);
+
+        var summary = await SigninTestApp.JsonOfAsync(scan);
+
+        Assert.Equal(1, SigninTestApp.Number(summary, "watches"));
+        Assert.Equal(1, SigninTestApp.Number(summary, "newEntries"));
+
+        // The scan stored what it found, and reading it back stays open.
+        Assert.Contains("9.4.0", await SigninTestApp.ValuesOfAsync(await app.Get("/api/releases"), "version"));
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_scan_one_watch()
+    {
+        var other = new ReleaseWatchConfiguration
+        {
+            Id = Guid.NewGuid(),
+            Name = "other watch",
+            Type = "fake",
+            Parameters = new Dictionary<string, string> { ["version"] = "9.5.0" },
+        };
+
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch(), other]);
+
+        var scan = await app.PostJson($"/api/releases/scan/{WatchId}", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)scan.StatusCode);
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(scan), "watches"));
+    }
+
+    [Fact]
+    public async Task A_signed_in_browser_can_scan_the_inventory()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [], [HomeCluster()]);
+
+        var scan = await app.PostJson("/api/inventory/versions/scan", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)scan.StatusCode);
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(scan), "newEntries"));
+
+        var current = await app.Get("/api/inventory/versions/current");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)current.StatusCode);
+        Assert.Contains("1.29.0", await SigninTestApp.ValuesOfAsync(current, "version"));
+    }
+
+    [Fact]
+    public async Task The_inventory_endpoints_are_gated_the_way_the_release_ones_are()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [], [HomeCluster()]);
+
+        var list = await app.Get("/api/sources/inventory");
+        var read = await app.Get("/api/inventory/versions");
+        var created = await app.PostJson("/api/sources/inventory", """{"name":"another cluster","type":"fake"}""");
+        var changed = await app.PutJson($"/api/sources/inventory/{WatchId}", """{"name":"renamed cluster","type":"fake"}""");
+        var deleted = await app.Delete($"/api/sources/inventory/{WatchId}");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)list.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (int)read.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)created.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)changed.StatusCode);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (int)deleted.StatusCode);
+
+        // The watch is still there, unchanged, and the type list is still open to anyone.
+        Assert.Equal(StatusCodes.Status200OK, (int)(await app.Get($"/api/sources/inventory/{WatchId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_scan_asked_for_through_the_api_and_the_button_share_one_lock()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
+
+        var session = await SignedIn(app);
+
+        // Two scans at once, which is what the periodic loop and the button on the page amount to. The
+        // second one finds nothing new, which is the version the first one already stored.
+        var first = await app.PostJson("/api/releases/scan", "{}", cookies: session);
+        var second = await app.PostJson("/api/releases/scan", "{}", cookies: session);
+
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(first), "newEntries"));
+        Assert.Equal(0, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(second), "newEntries"));
+        Assert.Single(await SigninTestApp.ValuesOfAsync(await app.Get("/api/releases"), "version"));
+    }
+}

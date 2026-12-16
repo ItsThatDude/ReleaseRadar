@@ -37,7 +37,7 @@ public sealed class LocalAccounts
                 continue;
             }
 
-            var alreadyHashed = configured.Password.Contains('$', StringComparison.Ordinal);
+            var alreadyHashed = IsStoredHash(configured.Password, signIn);
             var entry = new Known(
                 SignIn: signIn,
                 DisplayName: string.IsNullOrWhiteSpace(configured.DisplayName) ? signIn : configured.DisplayName.Trim(),
@@ -82,6 +82,24 @@ public sealed class LocalAccounts
         return hasher.VerifyHashedPassword(entry.SignIn, entry.PasswordHash, password) == PasswordVerificationResult.Failed
             ? null
             : new Account { SignIn = entry.SignIn, DisplayName = entry.DisplayName };
+    }
+
+    /// Whether a configured value is already the stored form. The hasher decides: it reads what it
+    /// produced and refuses anything else, and what it refuses is a password to hash once. A typed password
+    /// is not mistaken for a hash because of a character it happens to hold, and a hash taken from the
+    /// startup log is put to work as it is.
+    private static bool IsStoredHash(string configured, string signIn)
+    {
+        try
+        {
+            hasher.VerifyHashedPassword(signIn, configured, string.Empty);
+
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     /// The identity the session cookie is minted from: an authenticated identity carrying the same

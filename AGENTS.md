@@ -53,12 +53,20 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
     UserInformationEndpoint,UsePkce,Scopes,IdClaimPath,DisplayNameClaimPath}`
   - `LocalAccounts` holds the local accounts and hashes a configured password at startup, logging the
     hash to paste back into the configuration; `Match` answers with an `Account {SignIn,DisplayName}` and
-    never with the hash
+    never with the hash. A configured value is taken as a stored hash only when the hasher can read it, so
+    `IsStoredHash` decides and a typed password is never mistaken for one because of a character it holds
+  - `SignInPipeline` is the wiring in one place: `ConfigureAuthentication` (the session cookie scheme plus
+    `ExternalSignin`), `UseSignIn` (`UseAuthentication`, then the guard, then `UseAntiforgery`) and
+    `MapSignInEndpoints`. `Program.cs` and the web tests mount the same three calls
   - `ExternalSignin.Configure(auth, settings)` registers `AddOAuth` only when a client id is configured;
-    the two claim paths are mapped onto the claims the session is built from
+    the two claim paths are mapped onto the claims the session is built from. The scheme answers the callback
+    path itself, so the flow is shaped through its events: `OnCreatingTicket` makes the user information call
+    (`AddOAuth` does not read `UserInformationEndpoint` on its own), `OnTicketReceived` mints the session from
+    the account the provider named, and `OnRemoteFailure` answers the 401 problem document. `MapAll()` clears
+    the claim map, so it goes before the two `MapJsonKey` calls
   - `SignInGuard` is the middleware in front of `/configurations` and the check the API handlers use
   - `SignInEndpoints` is the sign-in page's plumbing: the password form, the provider challenge, its
-    callback and signing out
+    callback and signing out, plus the two problem answers the provider flow shares with the events
 
 ## Release Sources
 
@@ -213,8 +221,9 @@ The system is designed to be extensible - new source types can be added by imple
   the session scheme with the same two claims (`radar.sign-in`, `radar.display-name`), so nothing downstream
   asks how the browser got in.
 - Reads stay open; only creating, replacing, deleting a watch and the scan routes check the session.
-- Local passwords are hashed at startup and a configured value that already contains `$` is treated as a
-  hash. Never log a password, and answer a wrong account and a wrong password identically.
+- Local passwords are hashed at startup and a configured value the hasher can read is treated as a stored
+  hash, which is why a typed password holding a `$` is still hashed. Never log a password, and answer a
+  wrong account and a wrong password identically.
 - `Auth.CookieSecure` follows the browser: `true` needs https to reach the app, which is why
   `appsettings.Development.json` turns it off.
 - Keep `app.UseAuthentication()` before the `SignInGuard.RequireSignIn` middleware: the guard reads the
@@ -228,5 +237,8 @@ The system is designed to be extensible - new source types can be added by imple
 
 `src/ReleaseRadar.Core.Tests` covers the source implementations and the version model;
 `src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering, `SourceId`
-attribution, paging, feed shaping and source registration. Run them with
-`dotnet test ReleaseRadar.slnx`.
+attribution, paging, feed shaping and source registration; `src/ReleaseRadar.Web.Tests` covers the sign-in
+layer - `AuthSettings` and `LocalAccounts` on their own, and everything else over an in-process host that
+mounts the same `SignInPipeline` calls `Program.cs` makes, the real API route groups and the real sign-in
+endpoints, with a loopback identity provider for the external flow. Nothing in the tests reaches the internet.
+Run them with `dotnet test ReleaseRadar.slnx`.

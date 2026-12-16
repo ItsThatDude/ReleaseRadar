@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ReleaseRadar.Core.Sources.Inventory;
 using ReleaseRadar.Core.Sources.Releases;
@@ -37,20 +38,8 @@ var authSettings = AuthSettings.From(builder.Configuration);
 builder.Services.AddSingleton<AuthSettings>(authSettings);
 builder.Services.AddSingleton<LocalAccounts>();
 
-var auth = builder.Services.AddAuthentication(AuthSettings.SessionScheme);
-
-auth.AddCookie(AuthSettings.SessionScheme, options =>
-{
-    options.Cookie.Name = AuthSettings.SessionCookie;
-    options.Cookie.HttpOnly = true;
-    options.Cookie.SecurePolicy = authSettings.CookieSecure
-        ? CookieSecurePolicy.Always
-        : CookieSecurePolicy.SameAsRequest;
-    options.ExpireTimeSpan = TimeSpan.FromMinutes(authSettings.SessionMinutes);
-    options.SlidingExpiration = true;
-});
-
-ExternalSignin.Configure(auth, authSettings);
+// The session scheme and, when one is configured, the external provider that can mint its cookie.
+SignInPipeline.ConfigureAuthentication(builder.Services.AddAuthentication(AuthSettings.SessionScheme), authSettings);
 
 builder.Services.AddReleaseSources();
 builder.Services.AddInventorySources();
@@ -91,6 +80,10 @@ var app = builder.Build();
 // why, and a plain password in a configuration file is announced with the hash to use instead.
 if (authSettings.HasLocalAccounts)
 {
+    // Read the accounts and hash what they were given here, at startup: the hint about replacing a plain
+    // password with its hash is worth making before anyone has tried to sign in with the configured value.
+    app.Services.GetRequiredService<LocalAccounts>();
+
     app.Logger.LogInformation("Sign-in: {Count} account(s) with a password", authSettings.Accounts.Count);
 }
 
@@ -118,35 +111,16 @@ if (!app.Environment.IsDevelopment())
 app.UseStatusCodePagesWithReExecute("/not-found");
 app.UseHttpsRedirection();
 
-// Turns the session cookie into a user, and answers the external provider's callback.
-app.UseAuthentication();
-
-// The watch forms are the only pages that need a signed-in browser: an unsigned browser that asks
-// for one is sent to the sign-in page. The recorded versions, the feeds and the read endpoints stay
-// open.
-app.Use(SignInGuard.RequireSignIn);
-
-app.UseAntiforgery();
+// Turns the session cookie into a user, sends an unsigned browser that asks for a watch form to the
+// sign-in page, and puts antiforgery in front of the handlers. The recorded versions, the feeds and the
+// read endpoints stay open. The order is the pipeline's own, see SignInPipeline.UseSignIn.
+SignInPipeline.UseSignIn(app);
 
 app.MapStaticAssets();
 
-// The sign-in form posts here, /signin/signout drops the session again, and the provider pair only
-// exists when a provider is configured.
-//
-// The password endpoint skips antiforgery validation: the form on /signin is plain HTML and carries no
-// token, and all a successful post does is mint a session for the browser that posted the credentials,
-// so a cross-site version of that form could only ask for a sign-in with credentials the attacker already
-// has. The endpoints that change a watch keep their antiforgery validation.
-app.MapPost(AuthSettings.PasswordPath, SignInEndpoints.SignInPassword).DisableAntiforgery();
-app.MapGet(AuthSettings.SignOutPath, SignInEndpoints.SignOut);
-
-if (authSettings.HasExternalProvider)
-{
-    // /signin/external starts the provider flow, and its callback finishes it. The callback path is the
-    // URL to register with the provider, along with the client id and secret.
-    app.MapGet(AuthSettings.ExternalPath, SignInEndpoints.ExternalFlow);
-    app.MapGet(AuthSettings.ExternalCallbackPath, SignInEndpoints.ExternalCallback);
-}
+// The sign-in form posts to /signin/password, /signin/signout drops the session again, and the provider
+// pair only exists when a provider is configured.
+SignInPipeline.MapSignInEndpoints(app, authSettings);
 
 var api = app.MapGroup("/api");
 
