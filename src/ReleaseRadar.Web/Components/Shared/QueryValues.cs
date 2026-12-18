@@ -1,4 +1,4 @@
-namespace ReleaseRadar.Web.Components;
+namespace ReleaseRadar.Web.Components.Shared;
 
 /// The edit forms are reached with <c>?id=&lt;guid&gt;</c>, so the watch id has to come
 /// back out of the current URL.
