@@ -1,6 +1,8 @@
 @page "/configurations/inventory/edit"
 @rendermode InteractiveServer
+@using ReleaseRadar.Core.Sources.Parameters
 @using ReleaseRadar.Core.Sources.Inventory
+@using ReleaseRadar.Shared
 @using ReleaseRadar.Web.Components
 @using ReleaseRadar.Web.Services
 @inject IConfigurationService Configuration
@@ -40,16 +42,16 @@ else
                     }
                 </select>
             </div>
-            <div class="mb-3">
-                <h6>Parameters</h6>
-                @foreach (var param in SourceParameters.ForInventorySource(editedType))
-                {
-                    <div class="mb-2">
-                        <label for="param-@param.Key" class="form-label">@param.Value</label>
-                        <input type="text" class="form-control" id="param-@param.Key" @bind="editedParameters[param.Key]" />
-                    </div>
-                }
-            </div>
+            @if (parameters.Count > 0)
+            {
+                <div class="mb-3">
+                    <h6>Parameters</h6>
+                    @foreach (var parameter in parameters)
+                    {
+                        <ParameterInput Descriptor="parameter" Value="@(editedParameters[parameter.Key])" Changed="CommitParameter" />
+                    }
+                </div>
+            }
             @if (validationError is not null)
             {
                 <div class="alert alert-warning mb-3">@validationError</div>
@@ -70,6 +72,7 @@ else
     private string editedName = string.Empty;
     private string editedType = string.Empty;
     private Dictionary<string, string> editedParameters = new();
+    private List<SourceParameterDescriptor> parameters = new();
     private string? validationError = null;
 
     protected override async Task OnInitializedAsync()
@@ -97,22 +100,34 @@ else
         PrefillParameters();
     }
 
-    // Every field the selected type offers needs a key before the form can bind to it.
+    // Every field the chosen type offers needs a key before the form can write to it, and a watch that
+    // predates one starts that field off with the parameter's own default. A key the type does not offer
+    // is left in the dictionary untouched, so editing a watch cannot quietly drop what it carries.
     private void PrefillParameters()
     {
-        foreach (var key in SourceParameters.ForInventorySource(editedType).Keys)
+        parameters = SourceParameterSchema.ForType(editedType);
+
+        foreach (var parameter in parameters)
         {
-            editedParameters.TryAdd(key, string.Empty);
+            editedParameters.TryAdd(parameter.Key, parameter.Default);
         }
+    }
+
+    // A value the person editing just entered goes back to this watch's parameters, which is what Save
+    // then stores.
+    private void CommitParameter(string key, string value)
+    {
+        editedParameters[key] = value;
     }
 
     private async Task Save()
     {
         var name = editedName.Trim();
+        var problems = MissingValues(name, editedParameters);
 
-        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(editedType))
+        if (problems.Count > 0)
         {
-            validationError = "A name and a type are required.";
+            validationError = $"Missing {string.Join(", ", problems)}.";
             return;
         }
 
@@ -131,5 +146,33 @@ else
     private void Cancel()
     {
         Navigation.NavigateTo("/configurations");
+    }
+
+    // The name and the type a form cannot do without, then the parameters the chosen type says it cannot
+    // do without, which is a different set per type: where a cluster's kubeconfig lives is not something
+    // this application needs (it reads the cluster it runs in), and the flags answer for themselves.
+    private List<string> MissingValues(string name, Dictionary<string, string> stored)
+    {
+        var problems = new List<string>();
+
+        if (string.IsNullOrEmpty(name))
+        {
+            problems.Add("name");
+        }
+
+        if (string.IsNullOrEmpty(editedType))
+        {
+            problems.Add("type");
+        }
+
+        foreach (var parameter in parameters)
+        {
+            if (parameter.Required && string.IsNullOrWhiteSpace(stored.GetValueOrDefault(parameter.Key)))
+            {
+                problems.Add(parameter.Label);
+            }
+        }
+
+        return problems;
     }
 }

@@ -42,6 +42,9 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `ScanSummary`, the outcome of one scan
   - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
+  - `SourceParameterSchema`, which reads the parameters a source type declares, ordered the way a form
+    should offer them, and `MissingRequired(type, parameters)`, which the watch endpoints use to answer a
+    request that left one out
   - In-memory repositories used by the standalone workers
 
 ### 5. Sign-in (`ReleaseRadar.Web/Services/Auth`)
@@ -70,6 +73,13 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
     callback and signing out, plus the two problem answers the provider flow shares with the events
 
 ## Release Sources
+
+The keys listed under each source are declared once, by a parameters class for that type
+(`GitHubReleaseParameters`, `OciReleaseParameters`, `KubernetesInventoryParameters`, all in
+`src/ReleaseRadar.Core/Sources/`). A source reads a watch through `ReadFrom(config.Parameters)` and the
+web forms draw their fields from the same class through `SourceParameterSchema`, so a key's spelling
+cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch can be registered - so
+`http` has no class of its own.
 
 ### GitHub Release Source (`GitHubReleaseSource`)
 - **Type**: `github`
@@ -129,6 +139,20 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `Type`: Source type (e.g., "github", "oci", "http", "kubernetes")
   - `Parameters`: Key-value pairs for source-specific configuration
 
+### Parameter declarations (`ReleaseRadar.Core/Sources/Parameters`)
+- **`SourceParametersAttribute`**: on a class; says which source `Type` its properties describe
+- **`SourceParameterAttribute`**: on a property of that class; `Key`, `Label`, `Kind`, `Required`,
+  `Default`, `Hint`, `Help`, `Order`. What is left unset is answered from the property: the camel-cased
+  name as the key, that name read as words as the label, `Text` as the kind, and required
+- **`ParameterKind`**: `Text`, `Url` or `Boolean` - the control a form draws for the value
+- **`SourceParameterDescriptor`**: one parameter read off those attributes, what a form binds against
+- **`ParameterText`**: `IsEnabled(string?)` for reading a flag ("true") and `Of(bool)` for writing one
+- **`SourceParameterSchema`** (in `ReleaseRadar.Shared`): `ForType(type)` finds the class marked with that
+  type name across the loaded assemblies, the way `SourceRegistration` finds the sources, and answers an
+  unknown or empty type with no parameters; `MissingRequired` names the keys a watch left out
+- Every parameter class also has `ReadFrom(Dictionary<string, string>)` and a `const` key per parameter,
+  which is what its source and `OciReleaseWatches` read by
+
 ### `Release`
 - **Purpose**: Represents a detected release version
 - **Properties**:
@@ -182,10 +206,18 @@ Release routes: `GET|POST /api/sources/releases`, `GET|PUT|DELETE /api/sources/r
 Inventory routes mirror those under `/api/sources/inventory` and `/api/inventory/versions`,
 including `GET /api/inventory/versions/current`.
 
-Pages: `/configurations` (watches plus edit/delete), `/releases` and `/inventory/versions`
+Pages: `/configurations` (watches plus edit/delete), the create and edit forms under
+`/configurations/releases` and `/configurations/inventory`, `/releases` and `/inventory/versions`
 (new versions, with a "Scan now" button) and `/signin`. Pages talk to the injected services
 (`IConfigurationService`, `ReleaseFeedService`, `InventoryScanService`) rather than issuing
 HTTP requests against themselves.
+
+A watch form offers one field per parameter `SourceParameterSchema.ForType(type)` answers for, drawn by
+the `ParameterInput` component (`Components/ParameterInput.razor`): a text box, a URL box or a tick
+box, prefilled with the parameter's `Default`, labelled from its `Label`, with `Hint` in the box and
+`Help` under it. The form keeps its own dictionary of the values, seeds a key for every field it shows,
+leaves a key the type says nothing about in that dictionary untouched, and writes a ticked flag as
+"true".
 
 Sign-in routes live outside `/api`: `/signin` (the page), `POST /signin/password`,
 `GET /signin/external` (starts the provider flow) and its callback `/signin/external/callback`,
@@ -228,6 +260,17 @@ The system is designed to be extensible - new source types can be added by imple
 - `CreateAsync` in every repository mints a `Guid` for a watch that arrives without one (the same
   `Id == Guid.Empty` check `SaveEventAsync` makes for an event). Callers - a watch form, a scan, a
   seeded worker - never bring a key, and the key is what every later call addresses the watch by.
+- A source type's parameters are declared once, in a parameters class marked
+  `SourceParameters(<TypeName>)` with one attributed property per parameter, and the source reads a watch
+  through that class's `ReadFrom(config.Parameters)`. Adding a source means writing its parameter class:
+  the forms, the required-check and the flag reading all follow from it, and the shared test
+  `Every_source_this_application_can_register_declares_its_parameters` fails if a registered type has none.
+- A flag stays the text `"true"` / `"false"` in a watch's parameters, which is a `bool` only inside a
+  parameter class: read it with `ParameterText.IsEnabled` and write it with `ParameterText.Of`. The wire shape
+  of `Parameters` is a `Dictionary<string, string>` and is not changed by this.
+- `SourceParameterSchema.ForType` answers nothing for a type it cannot find a declaration for, and
+  `MissingRequired` leaves unknown keys alone: a source is free to read a parameter the web app knows
+  nothing about, so a watch of a `fake` or `test` type still saves.
 - "Signed in" means one thing: a valid `ReleaseRadar.Session` cookie. Both sign-in modes mint it through
   the session scheme with the same two claims (`radar.sign-in`, `radar.display-name`), so nothing downstream
   asks how the browser got in.
@@ -246,10 +289,12 @@ The system is designed to be extensible - new source types can be added by imple
 
 ## Tests
 
-`src/ReleaseRadar.Core.Tests` covers the source implementations and the version model;
-`src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering, `SourceId`
-attribution, paging, feed shaping and source registration; `src/ReleaseRadar.Web.Tests` covers the sign-in
-layer - `AuthSettings` and `LocalAccounts` on their own, and everything else over an in-process host that
-mounts the same `SignInPipeline` calls `Program.cs` makes, the real API route groups and the real sign-in
-endpoints, with a loopback identity provider for the external flow. Nothing in the tests reaches the internet.
+`src/ReleaseRadar.Core.Tests` covers the source implementations, the version model and what the parameter
+classes declare and read back; `src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering,
+`SourceId` attribution, paging, feed shaping, source registration and `SourceParameterSchema` - including
+that every registered source has a non-empty schema, which is what keeps a source and its form from
+drifting apart; `src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`
+on their own, and everything else over an in-process host that mounts the same `SignInPipeline` calls
+`Program.cs` makes, the real API route groups and the real sign-in endpoints, with a loopback identity
+provider for the external flow. Nothing in the tests reaches the internet.
 Run them with `dotnet test ReleaseRadar.slnx`.

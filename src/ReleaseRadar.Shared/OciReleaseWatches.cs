@@ -1,4 +1,5 @@
 using ReleaseRadar.Core.Sources.Inventory;
+using ReleaseRadar.Core.Sources.Parameters;
 using ReleaseRadar.Core.Sources.Releases;
 
 namespace ReleaseRadar.Shared;
@@ -9,14 +10,16 @@ namespace ReleaseRadar.Shared;
 /// `createReleaseWatches` parameter, and the watches it gets are edited and deleted like any other.
 public static class OciReleaseWatches
 {
-    // The parameter an inventory watch sets to "true" to ask for release watches. Flags in this
-    // codebase are the text "true", which is how includePrerelease is read too.
-    public const string CreateParameter = "createReleaseWatches";
+    // The parameter an inventory watch sets to "true" to ask for release watches. That is the key
+    // KubernetesInventoryParameters declares for the flag, so the form offering the tick box and this
+    // read cannot drift apart. Flags in this codebase are the text "true", which is how includePrerelease
+    // is read too.
+    public const string CreateParameter = KubernetesInventoryParameters.CreateReleaseWatchesKey;
 
     /// Whether this inventory watch asks for release watches of the images it observes.
     public static bool CreatesRequested(InventoryWatchConfiguration watch)
     {
-        return IsEnabled(watch.Parameters.GetValueOrDefault(CreateParameter));
+        return ParameterText.IsEnabled(watch.Parameters.GetValueOrDefault(CreateParameter));
     }
 
     /// The images an inventory watch observed that no release watch covers yet, as configurations
@@ -60,12 +63,13 @@ public static class OciReleaseWatches
 
     private static TrackedImage? TrackedImageOf(ReleaseWatchConfiguration watch)
     {
-        var registry = watch.Parameters.GetValueOrDefault(OciReleaseSource.RegistryParameter, "");
-        var repository = watch.Parameters.GetValueOrDefault(OciReleaseSource.ImageParameter, "");
+        // Read the way an oci source reads it, so "what this watch tracks" cannot be spelled differently
+        // from what the watch itself asks for.
+        var parameters = OciReleaseParameters.ReadFrom(watch.Parameters);
 
-        return string.IsNullOrEmpty(registry) || string.IsNullOrEmpty(repository)
+        return string.IsNullOrEmpty(parameters.Registry) || string.IsNullOrEmpty(parameters.Image)
             ? null
-            : new TrackedImage(registry, repository);
+            : new TrackedImage(parameters.Registry, parameters.Image);
     }
 
     private static ReleaseWatchConfiguration CreateFor(
@@ -81,28 +85,23 @@ public static class OciReleaseWatches
             Type = OciReleaseSource.TypeName,
             Parameters = new Dictionary<string, string>
             {
-                [OciReleaseSource.RegistryParameter] = image.Registry,
-                [OciReleaseSource.ImageParameter] = image.Repository,
+                [OciReleaseParameters.RegistryKey] = image.Registry,
+                [OciReleaseParameters.ImageKey] = image.Repository,
                 // No range. A range makes the source read every tag as a version, and the tags a
                 // registry answers with include ones that are not ("latest"), so the watch is left
                 // to report all of them and narrowed from the UI afterwards if that is too many.
-                [OciReleaseSource.VersionParameter] = string.Empty,
+                [OciReleaseParameters.VersionKey] = string.Empty,
                 // The inventory watch's own answer about pre-releases carries over to what it creates.
-                [OciReleaseSource.IncludePrereleaseParameter] = IncludePrereleaseOf(watch),
+                [OciReleaseParameters.IncludePrereleaseKey] = IncludePrereleaseOf(watch),
             },
         };
     }
 
     private static string IncludePrereleaseOf(InventoryWatchConfiguration watch)
     {
-        return IsEnabled(watch.Parameters.GetValueOrDefault(OciReleaseSource.IncludePrereleaseParameter))
-            ? "true"
-            : "false";
-    }
-
-    private static bool IsEnabled(string? value)
-    {
-        return value?.Trim().ToLowerInvariant() == "true";
+        // Read the way an inventory source reads it, and answered with the text a flag is stored as, which
+        // is what a tick box in the form would answer with too.
+        return ParameterText.Of(KubernetesInventoryParameters.ReadFrom(watch.Parameters).IncludePrerelease);
     }
 
     // The registry and the repository path a reference names, which is what an oci watch asks for.

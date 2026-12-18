@@ -1,6 +1,8 @@
 @page "/configurations/inventory/create"
 @rendermode InteractiveServer
+@using ReleaseRadar.Core.Sources.Parameters
 @using ReleaseRadar.Core.Sources.Inventory
+@using ReleaseRadar.Shared
 @using ReleaseRadar.Web.Components
 @using ReleaseRadar.Web.Services
 @inject IConfigurationService Configuration
@@ -24,16 +26,13 @@
                 }
             </select>
         </div>
-        @if (!string.IsNullOrEmpty(newConfig.Type))
+        @if (parameters.Count > 0)
         {
             <div class="mb-3">
                 <h6>Parameters</h6>
-                @foreach (var param in SourceParameters.ForInventorySource(newConfig.Type))
+                @foreach (var parameter in parameters)
                 {
-                    <div class="mb-2">
-                        <label for="param-@param.Key" class="form-label">@param.Value</label>
-                        <input type="text" class="form-control" id="param-@param.Key" @bind="newConfig.Parameters[param.Key]" />
-                    </div>
+                    <ParameterInput Descriptor="parameter" Value="@(newConfig.Parameters[parameter.Key])" Changed="CommitParameter" />
                 }
             </div>
         }
@@ -55,6 +54,7 @@
     };
 
     private List<string> availableTypes = new();
+    private List<SourceParameterDescriptor> parameters = new();
     private string? validationError = null;
 
     protected override async Task OnInitializedAsync()
@@ -66,13 +66,14 @@
     private async Task Save()
     {
         var name = newConfig.Name?.Trim() ?? string.Empty;
-        var parameters = newConfig.Parameters
+        var stored = newConfig.Parameters
             .Select(entry => (entry.Key, entry.Value.Trim()))
             .ToDictionary(entry => entry.Item1, entry => entry.Item2);
 
-        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(newConfig.Type) || parameters.Count == 0)
+        var problems = MissingValues(name, stored);
+        if (problems.Count > 0)
         {
-            validationError = "A name, a type and every parameter value are required.";
+            validationError = $"Missing {string.Join(", ", problems)}.";
             return;
         }
 
@@ -82,7 +83,7 @@
         {
             Name = name,
             Type = newConfig.Type!,
-            Parameters = parameters
+            Parameters = stored
         }, CancellationToken.None);
 
         Navigation.NavigateTo("/configurations");
@@ -98,10 +99,47 @@
         newConfig.Type = e.Value?.ToString() ?? string.Empty;
         newConfig.Parameters = new Dictionary<string, string>();
 
-        // The new type decides which fields the form has to offer.
-        foreach (var key in SourceParameters.ForInventorySource(newConfig.Type).Keys)
+        // The type says which fields the form has to offer, and what each one starts with.
+        parameters = SourceParameterSchema.ForType(newConfig.Type);
+
+        foreach (var parameter in parameters)
         {
-            newConfig.Parameters[key] = string.Empty;
+            newConfig.Parameters[parameter.Key] = parameter.Default;
         }
+    }
+
+    // A value the person editing just entered goes back to this watch's parameters, which is what Save
+    // then stores.
+    private void CommitParameter(string key, string value)
+    {
+        newConfig.Parameters[key] = value;
+    }
+
+    // The name and the type a form cannot do without, then the parameters the chosen type says it cannot
+    // do without: a watch that never asks where a cluster lives is answered by the cluster it runs in,
+    // and a flag left unticked already answers.
+    private List<string> MissingValues(string name, Dictionary<string, string> stored)
+    {
+        var problems = new List<string>();
+
+        if (string.IsNullOrEmpty(name))
+        {
+            problems.Add("name");
+        }
+
+        if (string.IsNullOrEmpty(newConfig.Type))
+        {
+            problems.Add("type");
+        }
+
+        foreach (var parameter in parameters)
+        {
+            if (parameter.Required && string.IsNullOrWhiteSpace(stored.GetValueOrDefault(parameter.Key)))
+            {
+                problems.Add(parameter.Label);
+            }
+        }
+
+        return problems;
     }
 }

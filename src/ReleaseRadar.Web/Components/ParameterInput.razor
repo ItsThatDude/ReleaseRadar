@@ -1,0 +1,99 @@
+@using ReleaseRadar.Core.Sources.Parameters
+
+@* One parameter of a watch, shown as the control the kind of its value asks for: a box for text, a URL
+   box for something to fetch, a tick box for a flag. The label, the default, the example and the line of
+   help all come from the class that describes the parameters of the source type, so nothing here knows
+   about any particular source. *@
+
+<div class="mb-2">
+    @if (Descriptor.Kind == ParameterKind.Boolean)
+    {
+        <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="param-@Descriptor.Key" @bind="_checked" @bind:after="CommitFlag" />
+            <label class="form-check-label" for="param-@Descriptor.Key">@Label</label>
+        </div>
+    }
+    else
+    {
+        <label class="form-label" for="param-@Descriptor.Key">@Label</label>
+        @if (Descriptor.Kind == ParameterKind.Url)
+        {
+            <input class="form-control" type="url" id="param-@Descriptor.Key" placeholder="@Descriptor.Hint" @bind="_text" @bind:after="CommitText" />
+        }
+        else
+        {
+            <input class="form-control" type="text" id="param-@Descriptor.Key" placeholder="@Descriptor.Hint" @bind="_text" @bind:after="CommitText" />
+        }
+    }
+
+    @if (!string.IsNullOrEmpty(Descriptor.Help))
+    {
+        <div class="small text-secondary">@Descriptor.Help</div>
+    }
+</div>
+
+@code {
+    // The parameter to render. A form asking about a key nothing describes gets a plain text box with
+    // no label, which is what lets a watch carrying an unknown key be edited without losing it.
+    [Parameter] public SourceParameterDescriptor Descriptor { get; set; } = SourceParameterDescriptor.Empty;
+
+    // What the watch holds for it, which is what the box starts with.
+    [Parameter] public string Value { get; set; } = string.Empty;
+
+    // Where a value the person editing just entered goes: the key it belongs to and the text to store,
+    // which for a flag is "true" or "false" like anywhere else in a watch's parameters.
+    [Parameter] public Action<string, string>? Changed { get; set; }
+
+    private string _text = string.Empty;
+    private bool _checked = false;
+
+    // The parameter this component last answered for. A page hands a new value down whenever it renders,
+    // and the value this component just wrote back is not a change to start over with.
+    private string _answerKey = string.Empty;
+    private ParameterKind _answerKind = ParameterKind.Text;
+    private string _answerValue = string.Empty;
+
+    // A parameter that is not required says so: an empty box that is meant to be empty otherwise looks
+    // like a form that never got filled in.
+    private string Label =>
+        Descriptor.Required || string.IsNullOrEmpty(Descriptor.Label)
+            ? Descriptor.Label
+            : $"{Descriptor.Label} (optional)";
+
+    protected override void OnParametersSet()
+    {
+        if (_answerKey == Descriptor.Key && _answerKind == Descriptor.Kind && _answerValue == Value)
+        {
+            return;
+        }
+
+        _answerKey = Descriptor.Key;
+        _answerKind = Descriptor.Kind;
+        _answerValue = Value;
+
+        if (Descriptor.Kind == ParameterKind.Boolean)
+        {
+            _checked = ParameterText.IsEnabled(Value);
+        }
+        else
+        {
+            _text = Value;
+        }
+    }
+
+    private void CommitText()
+    {
+        Commit(_text);
+    }
+
+    private void CommitFlag()
+    {
+        Commit(ParameterText.Of(_checked));
+    }
+
+    private void Commit(string value)
+    {
+        _answerValue = value;
+        Changed?.Invoke(Descriptor.Key, value);
+    }
+}
