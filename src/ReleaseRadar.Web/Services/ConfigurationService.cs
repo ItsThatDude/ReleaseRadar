@@ -63,6 +63,9 @@ public class ConfigurationService : IConfigurationService
         existing.Name = config.Name;
         existing.Type = config.Type;
         existing.Parameters = config.Parameters;
+        // The link to the inventory watch that created this one is deliberately not taken from the
+        // request body: an edit is free to change what a watch looks for, but it cannot decide which
+        // inventory watch is allowed to remove it, and a body has no way to ask for that.
 
         await repository.UpdateAsync(existing, stoppingToken);
 

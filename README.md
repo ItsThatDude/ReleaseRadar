@@ -61,8 +61,9 @@ second insert of the same version fail, which the repositories treat as "already
 - **Functionality**:
   - View models for the wire (`ReleaseEventView`, `InventoryVersionView`) that join in the watch name
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and order the stored versions
-  - `ScanSummary`, the outcome of one scan
-  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
+  - `ScanSummary`, the outcome of one scan, including the release watches an inventory scan created and removed
+  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches linked
+    back to the watch that made them, and answers the linked watches whose images it no longer observes
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
   - `SourceParameterSchema`, which reads what a source type asks of the person configuring a watch
 
@@ -117,8 +118,9 @@ and the `SourceId` of the watch that observed them.
   - `namespace`: Kubernetes namespace to check (default: "default")
   - `includePrerelease`: "true" or "false" to include pre-releases
   - `createReleaseWatches`: "true" or "false" (see below)
+  - `keepReleaseWatches`: "true" or "false" (see below)
 
-#### Watching the images an inventory watch finds (`createReleaseWatches`)
+#### Watching the images an inventory watch finds (`createReleaseWatches`, `keepReleaseWatches`)
 
 An inventory watch normally only says what version of an image is running. With
 `createReleaseWatches` set to `true`, every image it observes also becomes an ordinary `oci`
@@ -142,9 +144,22 @@ are only created, never updated, and an image another watch already tracks - a h
 one an earlier scan made - is skipped, so repeated scans do not pile up copies. The count lands in
 `ScanSummary.createdWatches`.
 
+A watch a scan made also remembers which inventory watch made it, in a `CreatedByInventoryWatchId`
+column that has no place in a create or update body. That link is what lets the next scan tidy up: when
+the cluster stops running an image, the watch that scan made for it is removed - and the versions
+recorded for it go with it, the same way deleting a watch from the UI or the API does. That counts in
+`ScanSummary.removedWatches`. A watch someone made by hand carries no link, so no scan removes it however
+much its image disappears; neither does the watch of another inventory watch, and one that a person has
+since changed to another source type belongs to them by now. Set `keepReleaseWatches` to `true` to switch
+that cleanup off for the watch: the release watches it made then stay as ordinary watches. A watch that
+stopped asking for `createReleaseWatches` stops cleaning up too - it is done managing watches it made.
+
+Deleting the inventory watch itself leaves the watches it created alone: with nothing linked to them any
+more they are ordinary watches, and the configurations page says so in its "Created by" column.
+
 This needs somewhere to store the watch. The web app has the Entity Framework repository, so scans
-there create them; the standalone inventory worker keeps only inventory watches in memory, so there
-the option does nothing beyond a line in the log.
+there create and remove them; the standalone inventory worker keeps only inventory watches in memory, so
+there the option does nothing beyond a line in the log.
 
 ## Watch parameters
 

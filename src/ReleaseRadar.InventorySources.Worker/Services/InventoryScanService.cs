@@ -7,7 +7,9 @@ using ReleaseRadar.Shared;
 namespace ReleaseRadar.InventorySources.Worker.Services;
 
 /// Records the images and versions currently observed by each inventory watch. A watch that asks
-/// for it (its createReleaseWatches parameter) also gets an oci release watch per image it observes.
+/// for it (its createReleaseWatches parameter) also gets an oci release watch per image it observes, linked
+/// back to the inventory watch that made it, so a scan whose cluster stopped running an image can remove
+/// that watch again - unless the watch asks for keepReleaseWatches.
 /// Shared by <see cref="ReleaseRadar.InventorySources.Worker.InventoryWatchWorker"/> and the
 /// web app's "scan now" endpoint.
 public class InventoryScanService
@@ -75,6 +77,13 @@ public class InventoryScanService
 
                 var versions = await GetInventoryAsync(watch, inventorySource, stoppingToken);
 
+                // A cluster this application could not reach says nothing about what it runs, so this
+                // watch neither gets a watch for an image it did not see nor loses one it used to see.
+                if (versions == null)
+                {
+                    continue;
+                }
+
                 foreach (var version in versions)
                 {
                     if (await repository.IsNewVersionAsync(watch.Id, version, stoppingToken))
@@ -90,13 +99,16 @@ public class InventoryScanService
                     }
                 }
 
-                await CreateReleaseWatchesFor(watch, versions, releaseWatches, result, stoppingToken);
+                await ReconcileReleaseWatchesFor(watch, versions, releaseWatches, result, stoppingToken);
             }
 
             _logger.LogInformation(
-                "Inventory scan finished: {NewEntries} new entries across {Watches} watches",
+                "Inventory scan finished: {NewEntries} new entries across {Watches} watches, " +
+                "{CreatedWatches} release watches created, {RemovedWatches} removed",
                 result.NewEntries,
-                result.Watches);
+                result.Watches,
+                result.CreatedWatches,
+                result.RemovedWatches);
 
             return result;
         }
@@ -121,7 +133,9 @@ public class InventoryScanService
         return watch is null ? [] : [watch];
     }
 
-    private async Task<List<InventoryVersion>> GetInventoryAsync(
+    // What this watch observes right now, or null when the source could not answer: the difference matters
+    // to the release watches this watch owns, because an unreachable cluster is not an empty one.
+    private async Task<List<InventoryVersion>?> GetInventoryAsync(
         InventoryWatchConfiguration watch,
         IInventorySource inventorySource,
         CancellationToken stoppingToken)
@@ -139,15 +153,17 @@ public class InventoryScanService
             // One unreachable cluster must not stop the remaining watches.
             _logger.LogWarning("Inventory source failed: watch {Watch}, type {Type}, {Message}", watch.Name, watch.Type, ex.Message);
 
-            return [];
+            return null;
         }
     }
 
     // A watch that asks for it gets an oci release watch per image it observes, which the release
     // loop picks up on its next cycle: the tag the cluster runs stops being the only thing known
-    // about that image. Which images still need one is OciReleaseWatches' business, so a scan of a
-    // cluster that has run before adds nothing.
-    private async Task CreateReleaseWatchesFor(
+    // about that image. The watches it made are linked back to it, so an image this watch no
+    // longer observes takes the watch made for it along - unless the watch asked for
+    // keepReleaseWatches. Which images need a watch, and which watches are left over, is
+    // OciReleaseWatches' business, so a scan of a cluster that has run before adds nothing.
+    private async Task ReconcileReleaseWatchesFor(
         InventoryWatchConfiguration watch,
         List<InventoryVersion> observed,
         IReleaseWatchRepository? releaseWatches,
@@ -165,7 +181,7 @@ public class InventoryScanService
             {
                 _logger.LogWarning(
                     "Inventory watch {Watch} asks for release watches, but no release watch repository is registered, " +
-                    "so this watch cannot get them",
+                    "so this watch cannot get them or lose them",
                     watch.Name);
             }
 
@@ -184,6 +200,20 @@ public class InventoryScanService
                 created.Name,
                 created.Parameters[OciReleaseParameters.RegistryKey],
                 created.Parameters[OciReleaseParameters.ImageKey]);
+        }
+
+        // Removing a watch also discards the versions recorded for it, the same way deleting one from
+        // the UI or the API does.
+        foreach (var leftover in OciReleaseWatches.NoLongerObserved(watch, observed, existing))
+        {
+            await releaseWatches.DeleteEventsAsync(leftover.Id, stoppingToken);
+            await releaseWatches.DeleteAsync(leftover, stoppingToken);
+            result.RemovedWatches++;
+
+            _logger.LogInformation(
+                "Release watch for {Image} removed: {Watch} no longer observes it",
+                leftover.Name,
+                watch.Name);
         }
     }
 }

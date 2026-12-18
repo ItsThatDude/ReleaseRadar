@@ -43,7 +43,12 @@ public class SourceParameterSchemaTests
         var kubernetes = SourceParameterSchema.ForType("kubernetes");
 
         Assert.Equal(
-            new[] { KubernetesInventoryParameters.IncludePrereleaseKey, KubernetesInventoryParameters.CreateReleaseWatchesKey },
+            new[]
+            {
+                KubernetesInventoryParameters.IncludePrereleaseKey,
+                KubernetesInventoryParameters.CreateReleaseWatchesKey,
+                KubernetesInventoryParameters.KeepReleaseWatchesKey,
+            },
             kubernetes.Where(parameter => parameter.Kind == ParameterKind.Boolean).Select(parameter => parameter.Key).ToArray());
     }
 
@@ -57,11 +62,18 @@ public class SourceParameterSchemaTests
         Assert.Equal("default", kubernetes.Single(parameter => parameter.Key == KubernetesInventoryParameters.NamespaceKey).Default);
         Assert.Equal(string.Empty, kubernetes.Single(parameter => parameter.Key == KubernetesInventoryParameters.KubeconfigKey).Default);
         Assert.Equal(
-            new[] { "false", "false" },
+            new[] { "false", "false", "false" },
             kubernetes
                 .Where(parameter => parameter.Kind == ParameterKind.Boolean)
                 .Select(parameter => parameter.Default)
                 .ToArray());
+
+        // The flag about the release watches this watch made comes after the one that asks for them,
+        // and starts unticked: a watch that unticks nothing loses the watch of an image it stops seeing.
+        var flags = kubernetes.Where(parameter => parameter.Kind == ParameterKind.Boolean).ToArray();
+
+        Assert.Equal(KubernetesInventoryParameters.KeepReleaseWatchesKey, flags[^1].Key);
+        Assert.Equal(KubernetesInventoryParameters.CreateReleaseWatchesKey, flags[^2].Key);
     }
 
     [Fact]

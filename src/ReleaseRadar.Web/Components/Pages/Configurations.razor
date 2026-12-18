@@ -18,6 +18,7 @@
                     <tr>
                         <th>Name</th>
                         <th>Type</th>
+                        <th>Created by</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -27,6 +28,7 @@
                         <tr>
                             <td>@config.Name</td>
                             <td>@config.Type</td>
+                            <td class="text-secondary">@CreatedBy(config)</td>
                             <td>
                                 <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => NavigateToEditRelease(config.Id)">Edit</button>
                                 <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteReleaseConfig(config.Id)">Delete</button>
@@ -90,6 +92,22 @@
         await Configuration.DeleteReleaseWatchAsync(id, CancellationToken.None);
 
         await LoadConfigs();
+    }
+
+    // A release watch an inventory scan created names the inventory watch that made it, which is the
+    // watch that can take it away again when the image it observed stops being observed. A watch someone
+    // made by hand carries no link, and a watch whose inventory watch has since been deleted is left
+    // alone by every later scan: it is an ordinary watch by now.
+    private string CreatedBy(ReleaseWatchConfiguration config)
+    {
+        if (!config.CreatedByInventoryWatchId.HasValue)
+        {
+            return string.Empty;
+        }
+
+        var creator = inventoryConfigs.FirstOrDefault(watch => watch.Id == config.CreatedByInventoryWatchId);
+
+        return creator is null ? "an inventory watch, since deleted" : creator.Name;
     }
 
     private async Task DeleteInventoryConfig(Guid id)

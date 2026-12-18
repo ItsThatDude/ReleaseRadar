@@ -14,6 +14,7 @@ public sealed class KubernetesInventoryParameters
     public const string NamespaceKey = "namespace";
     public const string IncludePrereleaseKey = "includePrerelease";
     public const string CreateReleaseWatchesKey = "createReleaseWatches";
+    public const string KeepReleaseWatchesKey = "keepReleaseWatches";
 
     /// The file to read a cluster connection from. Left empty to use the configuration of the cluster
     /// this application runs in, which is why it is not required.
@@ -59,6 +60,17 @@ public sealed class KubernetesInventoryParameters
         Order = 5)]
     public bool CreateReleaseWatches { get; set; }
 
+    /// Whether the release watches this watch created stay when the image they were made for is no longer
+    /// observed. Left off, a watch created for an image that goes away goes with it; see `OciReleaseWatches`.
+    [SourceParameter(
+        Key = KeepReleaseWatchesKey,
+        Kind = ParameterKind.Boolean,
+        Required = false,
+        Default = "false",
+        Help = "Ticked keeps the release watch of an image the cluster stops running.",
+        Order = 6)]
+    public bool KeepReleaseWatches { get; set; }
+
     /// The values a watch carries, as this class reads them.
     public static KubernetesInventoryParameters ReadFrom(Dictionary<string, string> parameters)
     {
@@ -69,6 +81,7 @@ public sealed class KubernetesInventoryParameters
             Namespace = parameters.GetValueOrDefault(NamespaceKey, string.Empty),
             IncludePrerelease = ParameterText.IsEnabled(parameters.GetValueOrDefault(IncludePrereleaseKey)),
             CreateReleaseWatches = ParameterText.IsEnabled(parameters.GetValueOrDefault(CreateReleaseWatchesKey)),
+            KeepReleaseWatches = ParameterText.IsEnabled(parameters.GetValueOrDefault(KeepReleaseWatchesKey)),
         };
     }
 }
