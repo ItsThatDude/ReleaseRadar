@@ -35,7 +35,10 @@ public class GitHubReleaseSource : HttpReleaseSource
 
         if (!string.IsNullOrWhiteSpace(parameters.Version)) {
             var semver = new SemanticVersioning.Range(parameters.Version);
-            linq = linq.Where(v => semver.IsSatisfied(SemanticVersioning.Version.Parse(v.TagName, true), parameters.IncludePrerelease));
+
+            // A tag name that is not a version at all - `latest`, a name a repository uses for something else
+            // - is out of the range rather than an error (see `TagRange`).
+            linq = linq.Where(v => TagRange.Satisfies(semver, v.TagName, parameters.IncludePrerelease));
         }
 
         return linq

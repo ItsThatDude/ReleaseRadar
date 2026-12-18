@@ -100,6 +100,16 @@ cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch 
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
 
+An `oci` watch carries no registry credentials, and `ghcr.io` and Docker Hub will not answer the tag list of
+an image anyone may pull until that request carries a token. They say so with a `401` and a
+`WWW-Authenticate: Bearer realm="...",service="...",scope="..."` challenge, which `OciReleaseSource.TagsAsync`
+answers itself: `OciRegistryChallenge.From(response)` reads it and answers the request to fetch that token
+from the `realm`, with the challenge's own `service` and `scope` as its query, escaped; the tag list is then
+asked for once more carrying it as `Authorization: Bearer`. `OciTokenResponse` reads the value back under
+either spelling a registry uses, `token` or `access_token`. No token is kept between scans, a registry that
+answers the first request is still asked once, and a challenge that is not a Bearer one - or a `401` still
+unanswered after the token was fetched - is left to throw, naming the status the registry gave.
+
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http`
 - **Purpose**: Monitors HTTP endpoints for releases
@@ -253,6 +263,10 @@ The system is designed to be extensible - new source types can be added by imple
 
 - "New" always means `DetectedAt`. `PublishedAt` belongs to the source and can be much older,
   and version strings are never sorted (`v10` would sort before `v2`).
+- A `version` range is asked about the tag a source found, never parsed out of it:
+  `TagRange.Satisfies(range, tag, includePrerelease)` reads a tag as loosely as the range allows, so a
+  registry's `latest` or `1-alpine` - or a repository tagged `latest` - is out of the range rather than an
+  exception that skips the whole watch. Throwing still belongs to a source that cannot reach its registry.
 - EF entities are never returned from a controller or page: use the view models.
 - Deleting a watch deletes the versions recorded for it.
 - `ReleaseScanService` / `InventoryScanService` are shared by the periodic loop and the "scan now"
@@ -301,6 +315,13 @@ The system is designed to be extensible - new source types can be added by imple
   runs nothing", which for an inventory watch asking for release watches removes the linked watch - and the
   recorded versions - of every image it failed to see. Read every namespace, or the whole cluster, before
   building any version, so one unreadable namespace cannot half-answer a scan.
+- A registry token is nobody's to configure: the `oci` source reads the `WWW-Authenticate` challenge a registry
+  answers a tag list with instead of hard-coding one registry's token endpoint, so ghcr.io, Docker Hub and a
+  registry that answers the request outright all go through one path, and a watch is asked twice at most. A
+  challenge that source cannot answer - `Basic`, or a `401` still unanswered once it has the token - stays a
+  throw for the same reason a source that failed to reach a cluster does: an empty tag list would read as
+  "this image publishes nothing", and for a watch an inventory scan created that removes it and the versions
+  recorded for it.
 - `SourceParameterSchema.ForType` answers nothing for a type it cannot find a declaration for, and
   `MissingRequired` leaves unknown keys alone: a source is free to read a parameter the web app knows
   nothing about, so a watch of a `fake` or `test` type still saves.
@@ -323,9 +344,11 @@ The system is designed to be extensible - new source types can be added by imple
 ## Tests
 
 `src/ReleaseRadar.Core.Tests` covers the source implementations, the version model and what the parameter
-classes declare and read back; `src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering,
-`SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema` and
-`OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
+classes declare and read back - the `oci` token exchange over a `RegistryHttpClientFactory` that answers the
+way a registry needing one does, which is where challenging a tag list, fetching the token the challenge names
+and retrying with it are pinned down without a network; `src/ReleaseRadar.Shared.Tests` covers deduplication,
+`DetectedAt` ordering, `SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema`
+and `OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
 the linked watch of an image that stops being observed are pinned down - including that every registered
 source has a non-empty schema, which is what keeps a source and its form from drifting apart;
 `src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`

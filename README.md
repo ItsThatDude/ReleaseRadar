@@ -81,6 +81,10 @@ second insert of the same version fail, which the repositories treat as "already
 Inventory entries are `InventoryVersion` rows: an image `Name`, the `Version` in use, `DetectedAt`
 and the `SourceId` of the watch that observed them.
 
+A watch's `version` range is asked of the tag a source found, not parsed out of it: a registry answers an
+image with names like `latest` and `1-alpine`, and a repository tags a release `latest` as well, so such a
+name is out of the range rather than a fault in the watch. `TagRange` is the one question both sources ask.
+
 ## Release Sources
 
 ### GitHub Release Source (`GitHubReleaseSource`)
@@ -100,6 +104,30 @@ and the `SourceId` of the watch that observed them.
   - `image`: Image name (e.g., "library/nginx")
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
+
+#### Asking a registry for a token (`ghcr.io`, Docker Hub)
+
+A registry that will not hand an image's tags to a request it has not authenticated says so rather than
+failing quietly: a `401` whose `WWW-Authenticate` header describes the exchange to make. For ghcr.io that
+header is `Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:org/image:pull"` -
+Docker Hub answers with the same shape. Nobody configures a registry token, so the source makes that
+exchange itself: it asks for the tags, and when the answer is a Bearer challenge it fetches a token at the
+`realm` with the challenge's own `service` and `scope` as the query, then asks for the tags again carrying
+that token as `Authorization: Bearer`.
+
+The challenge is read rather than one registry's token endpoint hard-coded, which is what lets one source
+watch ghcr.io, Docker Hub and anything else following the scheme. The `scope` a tag list challenges with
+already names the image the request was about, so it is asked for as the registry spelled it, escaped
+(`repository%3Aorg%2Fimage%3Apull`), and the token is read from either spelling a registry uses - `token`
+or `access_token` - which `OciRegistryChallenge` and `OciTokenResponse` are the two types carrying that.
+
+A registry that answers the request outright is still asked exactly once, so nothing here costs a watch
+that needs no token. A challenge that is not a Bearer one, or a `401` still unanswered after the token was
+fetched, is a registry asking for credentials somebody would have to configure: the source says it could not
+answer, which is what lets the scan log that watch and go on with the others rather than reporting an
+image that runs nothing. The token is fetched for the scan that needs it and never kept - ghcr.io gives no
+expiry, and a scope is per-image, so caching would be wrong for as many watches as it would save a request
+for.
 
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http` (implemented by subclasses)
@@ -133,10 +161,10 @@ published anywhere in its registry:
 | `registry.example.com/radar/agent` | `registry: registry.example.com`, `image: radar/agent` |
 | `registry:5000/redis` | `registry: registry:5000`, `image: redis` |
 
-The created watch inherits `includePrerelease` from the inventory watch and gets no `version` range:
-a range makes the source read every tag as a version, and registries answer with tags that are not
-ones (`latest`), so the watch reports what the registry answers with and can be narrowed from the
-UI afterwards.
+The created watch inherits `includePrerelease` from the inventory watch and gets no `version` range: nobody
+writing an inventory watch knows which versions of that image they care about, so the watch reports what the
+registry answers with and can be narrowed from the UI afterwards. A range someone types in later reads the
+versions among those tags, and a name like `latest` is out of it rather than an error.
 
 The watches are normal watches: they show up in `/configurations` and under
 `GET /api/sources/releases`, and renaming or deleting one is done through the same endpoints. They
