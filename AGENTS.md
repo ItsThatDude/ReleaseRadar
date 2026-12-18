@@ -114,6 +114,26 @@ either spelling a registry uses, `token` or `access_token`. No token is kept bet
 answers the first request is still asked once, and a challenge that is not a Bearer one - or a `401` still
 unanswered after the token was fetched - is left to throw, naming the status the registry gave.
 
+A tag list answers with names alone, and never with when the image behind a name was built, so every version the
+watch's range kept is asked of the registry once more as a manifest (`GET /v2/<image>/manifests/<tag>`, asked
+with the media types a manifest comes in, since a registry picks which manifest to hand out of that header and
+`*/*` picks none) and `OciManifest` reads `org.opencontainers.image.created` out of its `annotations` for
+`Release.PublishedAt`. Writing that annotation is a builder's choice rather than something a registry adds, and
+most write nothing at all; and a multi-platform image - the majority for any popular image - is answered as an
+index of platforms, which says nothing about when its platforms were built. So an answer carrying no date sends
+the search one level down, into one of the platforms the index names by digest: its own annotations first, and if
+not there its config blob (`GET /v2/<image>/blobs/<digest>`), where almost every build writes its `created`. One
+level and one platform, because each of these is a request of its own for every version every watch asks about on
+every interval. `OciCreated` reads the date from either place and answers nothing for a value that is not an
+instant, or for the epoch a build pinned for reproducibility writes instead of the clock it ran at
+(`0001-01-01T00:00:00Z`). The manifest, the platform's manifest and the blob all travel with the token the tag
+exchange fetched, which covers them: the `pull` scope a tag list is answered with already includes reading that
+image's manifests and pulling its config, so no token is fetched again. A date is read once per content rather than
+once per scan: `OciReleaseSource` keeps a `(repository, Docker-Content-Digest) -> created` cache, keyed on a digest
+because a digest names content that cannot change underneath it, which leaves the deeper reads free on the scans
+that follow - while the version's own manifest is still asked for, since a tag is a mutable name, answers with
+the digest of whatever is under it now, and a re-pushed tag is therefore dated again.
+
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http`
 - **Purpose**: Monitors HTTP endpoints for releases
@@ -347,11 +367,27 @@ The system is designed to be extensible - new source types can be added by imple
   building any version, so one unreadable namespace cannot half-answer a scan.
 - A registry token is nobody's to configure: the `oci` source reads the `WWW-Authenticate` challenge a registry
   answers a tag list with instead of hard-coding one registry's token endpoint, so ghcr.io, Docker Hub and a
-  registry that answers the request outright all go through one path, and a watch is asked twice at most. A
-  challenge that source cannot answer - `Basic`, or a `401` still unanswered once it has the token - stays a
-  throw for the same reason a source that failed to reach a cluster does: an empty tag list would read as
-  "this image publishes nothing", and for a watch an inventory scan created that removes it and the versions
-  recorded for it.
+  registry that answers the request outright all go through one path, and that exchange asks twice at most - the
+  tag list, and the tag list again carrying the token; the manifests read after them travel with that same token
+  rather than starting the exchange again (see `OciReleaseSource`). A challenge that source cannot answer - `Basic`,
+  or a `401` still unanswered once it has the token - stays a throw for the same reason a source that failed to
+  reach a cluster does: an empty tag list would read as "this image publishes nothing", and for a watch an inventory
+  scan created that removes it and the versions recorded for it. The manifest of a version the range kept, and
+  everything the search follows it into - a platform's manifest, a config blob - are the requests of a scan
+  allowed to fail without saying so, since there the version is already known and only a published date is at
+  stake: a registry that refuses a read, or writes no date anywhere down that tree, leaves the version published
+  at the moment the scan asked for it, and no version is lost over it.
+- A date read off a registry is a fact about content, not about a name, and `OciReleaseSource` keeps it against
+  the repository and the `Docker-Content-Digest` the answer came with for as long as the process lives, which is
+  what leaves the reads below a version's manifest free on every scan after the first: without it, dating a
+  version would cost two requests per version per scan forever - a 100-version watch paying 300 requests every 5
+  minutes, which is how a registry's rate limit starts answering a watch that asks too much - and it buys nothing
+  anyway, since only a version the store has never seen is ever saved, and a stored release keeps the `PublishedAt`
+  it was saved with. A digest is what a remembered date is true of precisely because it cannot change underneath
+  it, which is why the version's own manifest is still re-asked every scan: a tag is a mutable name, answers with
+  the digest of whatever is under it now, and a re-pushed tag is dated again. A refusal is not remembered, as it
+  says nothing about the content, and `OciCreated` answers nothing for a value that is not an instant or is the
+  epoch a build pinned for reproducibility writes instead of its clock (`0001-01-01T00:00:00Z`).
 - `SourceParameterSchema.ForType` answers nothing for a type it cannot find a declaration for, and
   `MissingRequired` leaves unknown keys alone: a source is free to read a parameter the web app knows
   nothing about, so a watch of a `fake` or `test` type still saves.
@@ -374,9 +410,17 @@ The system is designed to be extensible - new source types can be added by imple
 ## Tests
 
 `src/ReleaseRadar.Core.Tests` covers the source implementations, the version model and what the parameter
-classes declare and read back - the `oci` token exchange over a `RegistryHttpClientFactory` that answers the
-way a registry needing one does, which is where challenging a tag list, fetching the token the challenge names
-and retrying with it are pinned down without a network; `src/ReleaseRadar.Shared.Tests` covers deduplication,
+classes declare and read back - the `oci` token exchange and the reads that follow it over a
+`RegistryHttpClientFactory` that answers the way a registry needing one does, which is where challenging a tag
+list, fetching the token the challenge names, retrying with it, using a manifest's created annotation for
+`PublishedAt`, going down from an index that annotates nothing to one platform's manifest and that manifest's
+config blob, keeping the date against the digest rather than re-asking for it on the next scan or answering it
+again for a tag whose content was rebuilt, falling back to the scan date when no date down that tree is one that
+reads, or when a read refuses, and never asking about a tag the version range threw away are pinned down without
+a network - the fake answers a blob with the media type a blob comes in rather than one a JSON reader would
+accept, and records the `Accept` header each request named, which is where "the manifest media types are spelled
+out, a tag list names nothing, and a config blob is read as text" is settled; `src/ReleaseRadar.Shared.Tests`
+covers deduplication,
 `DetectedAt` ordering, `SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema`
 and `OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
 the linked watch of an image that stops being observed are pinned down - including that every registered
