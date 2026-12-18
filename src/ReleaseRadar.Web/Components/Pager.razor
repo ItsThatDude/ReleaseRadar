@@ -1,0 +1,42 @@
+@using ReleaseRadar.Shared
+@* Where one page of a version feed sits in the whole - "Showing 51-100 of 123" - and the two ways to move
+    along it. The numbers come from <see cref="Page"/>, which is also what the paged API endpoints answer with,
+    so a page someone shares and a page an API client asks for are the same page. Moving is left to whoever
+    showed this pager: that page owns the versions on show, so it is the one that has to ask the feed again
+    with the new numbers and put them in the browser's location bar. *@
+
+<div class="d-flex align-items-center mb-2">
+    <small class="text-secondary">@Current.Range</small>
+    @if (Current.HasPrevious)
+    {
+        <button class="btn btn-sm btn-outline-secondary ms-3" @onclick="GoesPrevious">&#8249; Previous</button>
+    }
+    @if (Current.HasMore)
+    {
+        <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="GoesNext">Next &#8250;</button>
+    }
+</div>
+
+@code {
+    // The page on show. A feed with nothing recorded answers "Nothing recorded" and offers neither control.
+    [Parameter] public Page Current { get; set; } = Page.Empty;
+
+    [Parameter] public EventCallback Previous { get; set; }
+    [Parameter] public EventCallback Next { get; set; }
+
+    private async Task GoesPrevious()
+    {
+        if (Previous.HasDelegate)
+        {
+            await Previous.InvokeAsync();
+        }
+    }
+
+    private async Task GoesNext()
+    {
+        if (Next.HasDelegate)
+        {
+            await Next.InvokeAsync();
+        }
+    }
+}

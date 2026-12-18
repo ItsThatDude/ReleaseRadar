@@ -71,6 +71,16 @@ public class InMemoryInventoryWatchConfigurationRepository
         return Task.FromResult(query.ToList());
     }
 
+    public Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)
+    {
+        if (watchId.HasValue)
+        {
+            return Task.FromResult(VersionsFor(watchId.Value).Count);
+        }
+
+        return Task.FromResult(_versions.Values.Sum(x => x.Count));
+    }
+
     public Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)
     {
         _versions.Remove(watchId);

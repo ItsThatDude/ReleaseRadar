@@ -303,6 +303,13 @@ sealed class SigninTestApp : IDisposable
         return answer.Headers.TryGetValues("Location", out var values) ? values.First() : string.Empty;
     }
 
+    /// The <c>Link</c> header of an answer: the pages around the one being answered, spelled as addresses a
+    /// client can ask again with. A page with nothing before or after it sends no such header at all.
+    public static string LinkOf(HttpResponseMessage answer)
+    {
+        return answer.Headers.TryGetValues("Link", out var values) ? string.Join(", ", values) : string.Empty;
+    }
+
     /// The query of a redirect, read by name. The provider's challenge carries a state and a code challenge
     /// the callback has to repeat, and neither is something a test should spell out of a URL by hand.
     public static string? QueryIn(HttpResponseMessage answer, string name)
@@ -355,17 +362,32 @@ sealed class SigninTestApp : IDisposable
         return values;
     }
 
-    /// A list answers with the values of one field of each entry.
+    /// The rows an answer carries. A paged feed endpoint answers with a page rather than a bare list - the
+    /// same answer has to say where in the feed it sits, which a bare list cannot - so the rows live under
+    /// `items`; an answer that is already a list is the one page holding all of them.
+    public static async Task<JsonArray> RowsOfAsync(HttpResponseMessage answer)
+    {
+        var json = await JsonOfAsync(answer);
+
+        if (json is JsonObject page && page["items"] is JsonArray rows)
+        {
+            return rows;
+        }
+
+        if (json is JsonArray list)
+        {
+            return list;
+        }
+
+        return new JsonArray();
+    }
+
+    /// A list - or a page of one - answers with the values of one field of each entry.
     public static async Task<List<string>> ValuesOfAsync(HttpResponseMessage answer, string field)
     {
         var values = new List<string>();
 
-        if (await JsonOfAsync(answer) is not JsonArray array)
-        {
-            return values;
-        }
-
-        foreach (var entry in array)
+        foreach (var entry in await RowsOfAsync(answer))
         {
             if (entry is JsonObject item && item[field] is JsonValue value)
             {
@@ -393,5 +415,11 @@ sealed class SigninTestApp : IDisposable
     public static int? Number(JsonNode? json, string field)
     {
         return json is JsonObject item && item[field] is JsonValue value ? value.GetValue<int>() : null;
+    }
+
+    /// A flag out of a JSON answer, which is how a page says whether the feed goes on past it.
+    public static bool? Flag(JsonNode? json, string field)
+    {
+        return json is JsonObject item && item[field] is JsonValue value ? value.GetValue<bool>() : null;
     }
 }

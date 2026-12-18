@@ -71,6 +71,16 @@ public class InMemoryReleaseWatchConfigurationRepository
         return Task.FromResult(query.ToList());
     }
 
+    public Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)
+    {
+        if (watchId.HasValue)
+        {
+            return Task.FromResult(EventsFor(watchId.Value).Count);
+        }
+
+        return Task.FromResult(_events.Values.Sum(x => x.Count));
+    }
+
     public Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)
     {
         _events.Remove(watchId);

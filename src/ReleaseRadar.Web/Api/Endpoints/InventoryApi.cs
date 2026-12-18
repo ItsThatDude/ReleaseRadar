@@ -123,28 +123,47 @@ public static class InventoryApi
             : TypedResults.NotFound();
     }
 
-    private static async Task<Ok<List<InventoryVersionView>>> GetRecentVersions(
+    private static async Task<Ok<Page<InventoryVersionView>>> GetRecentVersions(
         InventoryVersionFeedService feed,
+        HttpRequest http,
+        HttpResponse response,
         int take = 100,
         int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetRecentAsync(null, take, skip, CancellationToken.None));
+        var page = await feed.GetRecentPageAsync(null, take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
-    private static async Task<Ok<List<InventoryVersionView>>> GetCurrentVersions(
+    private static async Task<Ok<Page<InventoryVersionView>>> GetCurrentVersions(
         InventoryVersionFeedService feed,
-        int take = 100)
+        HttpRequest http,
+        HttpResponse response,
+        int take = 100,
+        int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetCurrentAsync(null, take, CancellationToken.None));
+        var page = await feed.GetCurrentPageAsync(null, take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
-    private static async Task<Ok<List<InventoryVersionView>>> GetRecentVersionsForWatch(
+    private static async Task<Ok<Page<InventoryVersionView>>> GetRecentVersionsForWatch(
         InventoryVersionFeedService feed,
+        HttpRequest http,
+        HttpResponse response,
         Guid watchId,
         int take = 100,
         int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetRecentAsync(watchId, take, skip, CancellationToken.None));
+        var page = await feed.GetRecentPageAsync(watchId, take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
     private static async Task<Results<Ok<ScanSummary>, ProblemHttpResult>> ScanAllWatches(

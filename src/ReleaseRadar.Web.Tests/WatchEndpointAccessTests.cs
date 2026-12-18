@@ -33,6 +33,19 @@ public class WatchEndpointAccessTests
         };
     }
 
+    // One watch per version, since the fake source answers a watch with the version that watch asks for:
+    // enough recorded releases to need more than one page of them.
+    private static ReleaseWatchConfiguration Versioned(string version)
+    {
+        return new ReleaseWatchConfiguration
+        {
+            Id = Guid.NewGuid(),
+            Name = $"{version} watch",
+            Type = "fake",
+            Parameters = new Dictionary<string, string> { ["version"] = version },
+        };
+    }
+
     // The same cluster, asked to turn what it observes into release watches. The image name is what
     // the fake inventory source answers with, so the watch that gets created is the one for nginx.
     private static InventoryWatchConfiguration TrackingCluster()
@@ -64,7 +77,15 @@ public class WatchEndpointAccessTests
         var answer = await app.Get("/api/releases");
 
         Assert.Equal(StatusCodes.Status200OK, (int)answer.StatusCode);
-        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(answer));
+
+        // A page rather than the whole feed: the rows travel under `items`, next to the numbers saying where
+        // they sit in a feed and how big that feed is, which is what tells a client there is more to ask for.
+        var page = await SigninTestApp.JsonOfAsync(answer);
+
+        Assert.Empty(await SigninTestApp.RowsOfAsync(answer));
+        Assert.Equal(0, SigninTestApp.Number(page, "total"));
+        Assert.False(SigninTestApp.Flag(page, "hasMore"));
+        Assert.Equal(string.Empty, SigninTestApp.LinkOf(answer));
     }
 
     [Fact]
@@ -152,8 +173,8 @@ public class WatchEndpointAccessTests
         Assert.Equal(StatusCodes.Status401Unauthorized, (int)oneInventoryWatch.StatusCode);
 
         // And nothing got scanned into the store either.
-        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(await app.Get("/api/releases")));
-        Assert.Equal("[]", await SigninTestApp.BodyOfAsync(await app.Get("/api/inventory/versions")));
+        Assert.Empty(await SigninTestApp.RowsOfAsync(await app.Get("/api/releases")));
+        Assert.Empty(await SigninTestApp.RowsOfAsync(await app.Get("/api/inventory/versions")));
     }
 
     [Fact]
@@ -273,6 +294,44 @@ public class WatchEndpointAccessTests
     }
 
     [Fact]
+    public async Task A_signed_in_browser_can_page_through_the_recorded_versions()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [Versioned("9.1.0"), Versioned("9.2.0"), Versioned("9.3.0")]);
+
+        await app.PostJson("/api/releases/scan", "{}", cookies: await SignedIn(app));
+
+        var first = await app.Get("/api/releases?take=2");
+        var second = await app.Get("/api/releases?take=2&skip=2");
+
+        Assert.Equal(StatusCodes.Status200OK, (int)first.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (int)second.StatusCode);
+
+        var opened = await SigninTestApp.JsonOfAsync(first);
+
+        Assert.Equal(3, SigninTestApp.Number(opened, "total"));
+        Assert.Equal(2, SigninTestApp.Number(opened, "take"));
+        Assert.Equal(0, SigninTestApp.Number(opened, "skip"));
+        Assert.True(SigninTestApp.Flag(opened, "hasMore"));
+
+        // Two pages of one feed hold different rows and together hold all of them: where the second page
+        // starts is the number of rows the first carried, not a page size a caller has to remember.
+        var openedVersions = await SigninTestApp.ValuesOfAsync(first, "version");
+        var nextVersions = await SigninTestApp.ValuesOfAsync(second, "version");
+
+        Assert.Equal(2, openedVersions.Count);
+        Assert.Equal(1, nextVersions.Count);
+        Assert.Empty(openedVersions.Intersect(nextVersions));
+        Assert.Equal(3, openedVersions.Concat(nextVersions).Distinct().Count());
+
+        // The pages around this one travel as headers too, which is what a client that is not a browser
+        // follows: <c>next</c> until it stops being offered walks the whole feed, <c>prev</c> steps back.
+        Assert.Contains("rel=\"next\"", SigninTestApp.LinkOf(first));
+        Assert.Contains("skip=2", SigninTestApp.LinkOf(first));
+        Assert.Contains("rel=\"prev\"", SigninTestApp.LinkOf(second));
+        Assert.Contains("skip=0", SigninTestApp.LinkOf(second));
+    }
+
+    [Fact]
     public async Task A_signed_in_browser_can_scan_one_watch()
     {
         var other = new ReleaseWatchConfiguration
@@ -305,6 +364,10 @@ public class WatchEndpointAccessTests
 
         Assert.Equal(StatusCodes.Status200OK, (int)current.StatusCode);
         Assert.Contains("1.29.0", await SigninTestApp.ValuesOfAsync(current, "version"));
+
+        // The current inventory is paged as the recorded versions are, and its total counts the images
+        // running now rather than every observation stored for them.
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(current), "total"));
     }
 
     [Fact]

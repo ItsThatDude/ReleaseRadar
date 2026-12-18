@@ -4,6 +4,7 @@
 @using ReleaseRadar.Shared
 @inject ReleaseFeedService Feed
 @inject ReleaseScanService ScanService
+@inject NavigationManager Navigation
 
 <h3>New Versions</h3>
 
@@ -18,7 +19,9 @@
     }
 </div>
 
-@if (events.Count == 0)
+<Pager Current="@listing" Next="GoNextAsync" Previous="GoPreviousAsync" />
+
+@if (listing.Items.Count == 0)
 {
     <p class="text-secondary">No versions recorded yet. Use <em>Scan now</em> to check every configured watch.</p>
 }
@@ -36,7 +39,7 @@ else
                 </tr>
             </thead>
             <tbody>
-                @foreach (var ev in events)
+                @foreach (var ev in listing.Items)
                 {
                     <tr>
                         <td>@ev.WatchName</td>
@@ -57,7 +60,10 @@ else
 }
 
 @code {
-    private List<ReleaseEventView> events = new();
+    // A page of the feed rather than "the last 50": the feed answers with the take and the skip it used, so
+    // the controls the pager shows move by the numbers this feed says it is on, and a page is addressed the
+    // way the paged endpoints address the pages their Link headers name.
+    private Page<ReleaseEventView> listing = Page<ReleaseEventView>.Empty;
     private DateTimeOffset loadedAt = DateTimeOffset.UtcNow;
     private string? lastScan;
 
@@ -68,7 +74,32 @@ else
 
     private async Task LoadAsync()
     {
-        events = await Feed.GetRecentAsync(null, 50, 0, CancellationToken.None);
+        await ShowAsync(
+            QueryValues.IntFromQuery(Navigation.Uri, "take"),
+            QueryValues.IntFromQuery(Navigation.Uri, "skip"));
+    }
+
+    private async Task GoNextAsync()
+    {
+        var skip = listing.NextSkip;
+
+        await ShowAsync(listing.Take, skip);
+
+        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip));
+    }
+
+    private async Task GoPreviousAsync()
+    {
+        var skip = listing.PreviousSkip;
+
+        await ShowAsync(listing.Take, skip);
+
+        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip));
+    }
+
+    private async Task ShowAsync(int? take, int? skip)
+    {
+        listing = await Feed.GetRecentPageAsync(null, take, skip, CancellationToken.None);
         loadedAt = DateTimeOffset.UtcNow;
     }
 
@@ -78,6 +109,8 @@ else
 
         lastScan = $"{summary.NewEntries} new across {summary.Watches} watches";
 
-        await LoadAsync();
+        // The page stays where it was: a scan puts new versions in front of the feed, and the reader who
+        // was on the fourth page of a long feed is not thrown back to the first.
+        await ShowAsync(listing.Take, listing.Skip);
     }
 }
