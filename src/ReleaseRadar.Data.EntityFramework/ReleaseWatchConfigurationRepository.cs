@@ -66,6 +66,25 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
         }
     }
 
+    public async Task<bool> UpdateEventAsync(Guid watchId, Release ev, CancellationToken stoppingToken)
+    {
+        var stored = await DbContext.Releases
+            .FirstOrDefaultAsync(stored => stored.SourceId == watchId && stored.Version == ev.Version, stoppingToken);
+
+        if (stored is null)
+        {
+            // The version is no longer recorded: the watch was deleted with the versions recorded for it,
+            // which is what tells a queued version it has nobody left to date it for (see `VersionDatingQueue`).
+            return false;
+        }
+
+        stored.PublishedAt = ev.PublishedAt;
+
+        await DbContext.SaveChangesAsync(stoppingToken);
+
+        return true;
+    }
+
     public async Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
     {
         var query = DbContext.Releases.AsQueryable();

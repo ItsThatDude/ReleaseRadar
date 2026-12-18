@@ -13,6 +13,7 @@ public sealed class OciReleaseParameters
     public const string ImageKey = "image";
     public const string VersionKey = "version";
     public const string IncludePrereleaseKey = "includePrerelease";
+    public const string DateVersionsKey = "dateVersions";
 
     /// The registry to fetch the tag list from. A host name, so the form gives it a URL box; Docker Hub
     /// is spelled `registry-1.docker.io` there.
@@ -48,6 +49,29 @@ public sealed class OciReleaseParameters
         Order = 4)]
     public bool IncludePrerelease { get; set; }
 
+    /// Whether this watch may spend the requests a published date costs to date the versions it found. A registry
+    /// answers a tag list with names alone, so a date costs one manifest per version the range kept - and one
+    /// more read per multi-platform image, which is the majority for any popular one - which is what carries a
+    /// watch into a registry's rate limit (see `OciReleaseSource`).
+    ///
+    /// The two answers a watch can give without saying anything differ on purpose: a watch written before this
+    /// flag existed carries no key at all, and dated its versions as it always did, while a form offering the
+    /// field starts unticked, since a watch made today should not pay for those requests until someone asks for
+    /// the dates (see `ParameterText.IsEnabled`'s `whenUnset`).
+    [SourceParameter(
+        Key = DateVersionsKey,
+        Label = "Date versions",
+        Kind = ParameterKind.Boolean,
+        Required = false,
+        Default = "false",
+        Help = "Ask for the manifest of every version the range kept to read when that image was built. "
+            + "Off, the versions a watch reports are published at the moment the scan saw them, and the "
+            + "registry is asked once, for the tag list. On, dates are read a batch at a time, after the "
+            + "scan has reported the versions, so a watch over many versions stays fast to report and fills "
+            + "its dates in afterwards. Off by default.",
+        Order = 5)]
+    public bool DateVersions { get; set; }
+
     /// The values a watch carries, as this class reads them.
     public static OciReleaseParameters ReadFrom(Dictionary<string, string> parameters)
     {
@@ -57,6 +81,10 @@ public sealed class OciReleaseParameters
             Image = parameters.GetValueOrDefault(ImageKey, string.Empty),
             Version = parameters.GetValueOrDefault(VersionKey, string.Empty),
             IncludePrerelease = ParameterText.IsEnabled(parameters.GetValueOrDefault(IncludePrereleaseKey)),
+
+            // No key at all is a watch made before this flag existed, and such a watch dated its versions:
+            // only a watch that says `false` stops dating them.
+            DateVersions = ParameterText.IsEnabled(parameters, DateVersionsKey, whenUnset: true),
         };
     }
 }

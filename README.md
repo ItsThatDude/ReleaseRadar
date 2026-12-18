@@ -11,6 +11,7 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 - **New**: API and UI that show newly detected versions, for both kinds of watch
 - **New**: Sign in for the watch forms, with a local account or an authorization-code provider
 - **New**: Ask an inventory watch to turn every image it observes into an `oci` release watch
+- **New**: Ask an `oci` watch to date its versions from the registry, with that dating queued in the background
 
 ## Core Components
 
@@ -104,6 +105,7 @@ name is out of the range rather than a fault in the watch. `TagRange` is the one
   - `image`: Image name (e.g., "library/nginx")
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
+  - `dateVersions`: "true" or "false" to ask the registry when each version was published (see below)
 
 #### Asking a registry for a token (`ghcr.io`, Docker Hub)
 
@@ -128,6 +130,56 @@ answer, which is what lets the scan log that watch and go on with the others rat
 image that runs nothing. The token is fetched for the scan that needs it and never kept - ghcr.io gives no
 expiry, and a scope is per-image, so caching would be wrong for as many watches as it would save a request
 for.
+
+#### Dating the tags a watch keeps (`dateVersions`)
+
+A tag list answers with names and nothing else, and never with when the image behind a name was built. Reading
+that back is what `dateVersions` asks a watch to want, and it is not free: every version the watch's range keeps
+costs one request for the manifest of that tag, and a multi-platform image - the majority for any popular image -
+is answered as an index of platforms that says nothing about when its platforms were built, so the read continues
+into one of the platforms that index names, by digest, and from there into the config blob almost every build
+writes its `created` into. That is up to three requests per version per image, on every interval, which is how a
+registry's rate limit starts answering a watch that asks too much.
+
+So a watch created through the form or the API starts with the box unticked, and its versions are reported at
+the moment the scan saw them. Ticked, a scan still does not pay for those requests inside itself: it reports and
+saves every version the range kept - fast, whatever the range keeps - and dates at most 25 of them, handing the
+rest to the scan service's queue of undated versions. That queue drains beside the scans rather than inside them,
+so `POST /api/releases/scan` answers as soon as the versions are known and the dates arrive afterwards, written
+back onto the rows the scan saved. `DetectedAt` never moves and the feeds never reorder, since the sort every
+"new versions" screen uses is detection order.
+
+| Who gets a dated watch | Why |
+| --- | --- |
+| A watch made in the form or by `POST` | The box starts unticked: dating costs requests, and a reader may only care that a version appeared |
+| A watch an inventory scan created | That watch exists to say when a version of the image it observes was published |
+| A watch with no `dateVersions` key at all | Written before the key existed: an upgrade does not silently switch dates a reader is looking at off |
+
+```
+POST /api/sources/releases
+{ "name": "nginx", "type": "oci",
+  "parameters": { "registry": "registry-1.docker.io", "image": "library/nginx", "version": "*",
+                  "includePrerelease": "false", "dateVersions": "true" } }
+```
+
+A registry that says it has had enough is believed, and the queue is what spends the wait it names:
+
+- a `429` naming a wait of five seconds or less (`Retry-After` as a count of seconds or as an instant) is sat
+  out, and the versions after it are dated;
+- a longer one ends that dating pass and leaves every version where it came from, in the queue with one attempt
+  spent, asking nothing further until the next scan: the wait is honoured without a thread holding onto it and
+  without a half-dated version being saved at the wrong instant;
+- `X-RateLimit-Remaining: 0` - with `X-RateLimit-Limit` above it - and an `X-RateLimit-Reset` still in the future
+  are read the same way, and end a pass before a refusal ever says so, so a watch asks no manifest at all while
+  the window a registry publishes about its own budget is open;
+- asked repeatedly to wait without being told how long, the source doubles its own gap between passes up to
+  fifteen minutes rather than asking on every interval at the rate it is being told to stop asking at.
+
+A date once read is kept for as long as the process lives, against that image's repository and the
+`Docker-Content-Digest` the answer came with, because a digest names content that cannot change underneath it.
+The next scan of that version therefore pays its manifest request alone rather than the platform and the blob
+below it, and a version this registry gives no date for is remembered that way too - which is what stops a watch
+over a hundred versions whose builders wrote no annotation from re-paying the deep tree every interval forever.
 
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http` (implemented by subclasses)
@@ -207,7 +259,9 @@ order a form should offer it in. Everything but the kind can be left out: an uns
 property name, an unset label that name read as words (`repo` is offered as "Repository"), and a parameter
 is required unless it says otherwise. The class itself is marked `SourceParameters("<type>")`, naming the
 type the way a watch does. A flag is a `bool` in that class and the text `"true"` in a watch, which is how
-the sources read it (`ParameterText`). A parameter that names several values stays one string for the same
+the sources read it (`ParameterText`). A flag can also say what a watch that leaves the key out means, which
+is not always what the form starts it off with: `dateVersions` on an `oci` watch is offered unticked, and a
+watch carrying no such key is dated anyway. A parameter that names several values stays one string for the same
 reason: the `namespace` of a `kubernetes` watch carries its namespaces separated by commas and reads back as
 a list, and an empty value is an answer rather than a missing one - it means every namespace in the cluster.
 Declaring that property as a list of strings is what the schema answers as `IsMultiValue`, and the form then
@@ -350,9 +404,10 @@ from the web app's API.
 ## Tests
 
 `dotnet test ReleaseRadar.slnx` runs `ReleaseRadar.Core.Tests` (the source implementations, the version
-model and what a source type declares about its parameters), `ReleaseRadar.Shared.Tests` (deduplication,
-`DetectedAt` ordering, paging, feed shaping, source registration and the parameter schema) and
-`ReleaseRadar.Web.Tests` (the sign-in layer).
+model, what a source type declares about its parameters, the queue that dates versions in the background and
+the waits a registry publishes about its own budget), `ReleaseRadar.Shared.Tests` (deduplication, `DetectedAt`
+ordering, paging, feed shaping, source registration and the parameter schema) and `ReleaseRadar.Web.Tests`
+(the sign-in layer).
 
 ## Kubernetes Integration
 

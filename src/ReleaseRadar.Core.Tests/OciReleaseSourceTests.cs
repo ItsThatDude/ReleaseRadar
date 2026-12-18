@@ -430,19 +430,242 @@ public class OciReleaseSourceTests
         Assert.Equal(2, registry.Blobs.Count);
     }
 
-    private static ReleaseWatchConfiguration watch(string registry, string image, string version, bool includePrerelease)
+    // A registry answering with a tag list of the length a test is asking about: versions only, since what is
+    // being counted here is the requests a watch over many versions pays rather than what it filters out.
+    private static string Tags(int count)
     {
+        var names = string.Join(",", Enumerable.Range(0, count).Select(index => "\"" + "1." + index + ".0\""));
+
+        return "{\"name\":\"org/image\",\"tags\":[" + names + "]}";
+    }
+
+    [Fact]
+    public void OciReleaseSource_DatesVersionsAnswersWhetherTheWatchAsksForThem()
+    {
+        // Whether the requests a published date costs are worth making for this watch is a thing the watch says.
+        // A watch made before the setting existed carries no key at all, and dated its versions as it always did
+        // - which is what keeps the watches an inventory scan makes, which write no keys beyond the image they
+        // name, dating as they did - while a form starts the field unticked, so a watch made today asks its
+        // registry once for its tag list and nothing else.
+        var source = new OciReleaseSource(new RegistryHttpClientFactory());
+
+        Assert.True(source.DatesVersions(watch("ghcr.io", "org/image", "2.*", false)));
+        Assert.True(source.DatesVersions(watch("ghcr.io", "org/image", "2.*", false, true)));
+        Assert.False(source.DatesVersions(watch("ghcr.io", "org/image", "2.*", false, false)));
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_DatesNothingOfAWatchThatTurnedDatingOff()
+    {
+        // The whole of what the setting buys: a watch that does not ask for published dates asks its registry
+        // once, for the tag list, whatever the range it carries keeps, and what its versions are published at
+        // stays the moment this scan asked - which is what every oci version meant before.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+
+        var before = DateTimeOffset.UtcNow;
+
+        var releases = await source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false, false), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["1.29.0", "latest", "1-alpine", "2.0.0", "2.1.0-rc1"], releases.Select(r => r.Version));
+        Assert.All(releases, release => Assert.InRange(release.PublishedAt, before, DateTimeOffset.UtcNow));
+
+        // One request for the whole watch, and no manifest among them.
+        Assert.Equal(["https://ghcr.io/v2/org/image/tags/list"], registry.Asked.Select(request => request.Url));
+        Assert.Empty(registry.Manifests);
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_DatesTheVersionsOfAWideWatchInBatchesAfterTheTagList()
+    {
+        // A wide range is the case the queue is for: dating every version a watch keeps on every interval costs
+        // a manifest per version, which is how a watch is carried into a registry's rate limit. A scan reports
+        // what its tag list named and dates one bounded batch of it, and the versions it left are what the drain
+        // works through afterwards - asked for directly here, which is what that pass does with them.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsBody = Tags(VersionDatingQueue.BatchSize + 5);
+
+        var ticking = watch("ghcr.io", "org/image", string.Empty, false, true);
+
+        var before = DateTimeOffset.UtcNow;
+
+        var releases = await source.CheckAsync(ticking, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(VersionDatingQueue.BatchSize + 5, releases.Count);
+
+        // The first batch dated from the manifest each of its versions was asked for, and the rest still owed a
+        // date: the scan paid one request per version of one batch, plus the tag list, and no more.
+        Assert.All(releases.Take(VersionDatingQueue.BatchSize), release =>
+            Assert.Equal(new DateTimeOffset(2026, 5, 30, 14, 53, 26, TimeSpan.Zero), release.PublishedAt));
+        Assert.All(releases.Skip(VersionDatingQueue.BatchSize), release =>
+            Assert.InRange(release.PublishedAt, before, DateTimeOffset.UtcNow));
+        Assert.Equal(VersionDatingQueue.BatchSize, registry.Manifests.Count);
+
+        List<string> left = [.. releases.Skip(VersionDatingQueue.BatchSize).Select(release => release.Version)];
+
+        var dated = await source.DateVersionsAsync(ticking, left, CancellationToken.None);
+
+        // The versions this scan left, answered now - and asked for without another tag list or a second token
+        // exchange, since what this process already learned about that image is what the pass travels with.
+        Assert.Equal(left.Count, dated.Count);
+        Assert.All(dated.Values, created => Assert.Equal(new DateTimeOffset(2026, 5, 30, 14, 53, 26, TimeSpan.Zero), created));
+        Assert.Equal(VersionDatingQueue.BatchSize + left.Count, registry.Manifests.Count);
+        Assert.Equal(1, registry.Asked.Count(request => request.Url == "https://ghcr.io/v2/org/image/tags/list"));
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_LeavesVersionsUndatedWhileARegistryWaitsOutItsWindow()
+    {
+        // A `429`, and the `Retry-After` that comes with it: a wait one pass can afford it sits out there and
+        // then, and one it cannot ends that pass, which leaves the versions it has not reached queued rather
+        // than pushing on a registry that has just said it is full. Undated is not lost here: the version keeps
+        // the moment this scan saw it, and its date stays owed to the queue for the next scan.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsBody = Tags(3);
+        registry.ManifestStatus = HttpStatusCode.TooManyRequests;
+        registry.Headers = new Dictionary<string, string[]> { ["Retry-After"] = ["3600"] };
+
+        var before = DateTimeOffset.UtcNow;
+
+        var releases = await source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(3, releases.Count);
+        Assert.All(releases, release => Assert.InRange(release.PublishedAt, before, DateTimeOffset.UtcNow));
+
+        // One manifest and no more: the wait this registry named is longer than a pass may sit out, so the
+        // versions left undated are not asked about again here either - the queue is what spends the wait,
+        // and a pass that asks nothing costs a full registry nothing.
+        Assert.Single(registry.Manifests);
+
+        Assert.Empty(await source.DateVersionsAsync(
+            watch("ghcr.io", "org/image", string.Empty, false),
+            ["1.0.0"],
+            CancellationToken.None));
+
+        // Still the one manifest this registry refused, and the queue asked about nothing while its wait was
+        // open: `DateVersionsAsync` ends the pass it was handed rather than pushing on.
+        Assert.Single(registry.Manifests);
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_SitsOutTheShortWaitARegistryAskedFor()
+    {
+        // A `Retry-After` of a second is a wait this pass can afford, and sitting it out is what makes the
+        // header worth reading: the versions that follow are dated rather than given up on over a refusal a
+        // second apart. Measured, because what is being pinned is that the source asked nothing while the
+        // wait it named was open.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsBody = Tags(2);
+        registry.ManifestStatus = HttpStatusCode.TooManyRequests;
+        registry.Headers = new Dictionary<string, string[]> { ["Retry-After"] = ["1"] };
+
+        var before = DateTimeOffset.UtcNow;
+
+        await source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false), CancellationToken.None);
+
+        // The versions are dated rather than given up on, and the wait was sat out rather than skipped. Measured
+        // loosely on purpose: the wait is measured from the answer that named it, so what is pinned here is that
+        // about a second of asking stopped in the middle of the pass, not the exact millisecond of a clock.
+        Assert.Equal(2, registry.Manifests.Count);
+        Assert.True(DateTimeOffset.UtcNow - before >= TimeSpan.FromMilliseconds(900));
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_DatesNoVersionsWhileTheRegistrySaysItsWindowIsSpent()
+    {
+        // `X-RateLimit-Remaining` at its end with `X-RateLimit-Limit` and `X-RateLimit-Reset` naming how full
+        // the window is and when it refills: read off an answer that is not a refusal at all, which is the point
+        // of those headers - a pass that can see the last of the budget stops there and never pays for the `429`
+        // it is about to be handed. The watch is still answered, since what was asked for - the tag list - was.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsBody = Tags(3);
+        registry.Headers = new Dictionary<string, string[]>
+        {
+            ["X-RateLimit-Limit"] = ["100"],
+            ["X-RateLimit-Remaining"] = ["0"],
+            ["X-RateLimit-Reset"] = [$"{DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds()}"],
+        };
+
+        var before = DateTimeOffset.UtcNow;
+
+        var releases = await source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["1.0.0", "1.1.0", "1.2.0"], releases.Select(release => release.Version));
+        Assert.All(releases, release => Assert.InRange(release.PublishedAt, before, DateTimeOffset.UtcNow));
+        Assert.Empty(registry.Manifests);
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_FailsWhenTheRegistryWontAnswerATagList()
+    {
+        // The tag list is the one read of this source that is never forgiven, whatever reason is given for
+        // refusing it, and a `429` is a reason: an empty answer would read as an image that publishes nothing,
+        // which for a watch an inventory scan made would remove the watch and the versions recorded for it. The
+        // wait this registry named is still noted for the process, so the next scan does not walk into it.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsStatus = HttpStatusCode.TooManyRequests;
+        registry.Headers = new Dictionary<string, string[]> { ["Retry-After"] = ["3600"] };
+
+        // Act & Assert
+        var failure = await Assert.ThrowsAnyAsync<HttpRequestException>(() => source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false), CancellationToken.None));
+
+        Assert.Contains("429", failure.Message);
+        Assert.Empty(registry.Manifests);
+    }
+
+    [Fact]
+    public async Task OciReleaseSource_AsksAManifestTheRegistryFaultsOnAgain()
+    {
+        // A `500` blames this registry's server rather than this watch, so the read is asked for once more
+        // inside the request that made it, after a delay that doubles each attempt - which is not what a `429`
+        // is given: that one says the registry is full for every watch in this process, not that one read
+        // hitched. What the retries cost is bounded, and the version survives either way.
+        var (registry, source) = ARegistry();
+        registry.Challenge = null;
+        registry.TagsBody = Tags(1);
+        registry.ManifestStatus = HttpStatusCode.InternalServerError;
+
+        var before = DateTimeOffset.UtcNow;
+
+        var releases = await source.CheckAsync(watch("ghcr.io", "org/image", string.Empty, false), CancellationToken.None);
+
+        // Assert
+        Assert.Single(releases);
+        Assert.InRange(releases.Single().PublishedAt, before, DateTimeOffset.UtcNow);
+        Assert.Equal(3, registry.Manifests.Count);
+    }
+
+    private static ReleaseWatchConfiguration watch(string registry, string image, string version, bool includePrerelease, bool? dateVersions = null)
+    {
+        var parameters = new Dictionary<string, string>
+        {
+            [OciReleaseParameters.RegistryKey] = registry,
+            [OciReleaseParameters.ImageKey] = image,
+            [OciReleaseParameters.VersionKey] = version,
+            [OciReleaseParameters.IncludePrereleaseKey] = ParameterText.Of(includePrerelease),
+        };
+
+        // Left out entirely for most of these tests, which is what a watch made before `dateVersions` existed
+        // looks like - and what the watches an inventory scan makes look like.
+        if (dateVersions is not null)
+        {
+            parameters[OciReleaseParameters.DateVersionsKey] = ParameterText.Of(dateVersions.Value);
+        }
+
         return new ReleaseWatchConfiguration
         {
             Name = $"{registry}/{image}",
             Type = OciReleaseSource.TypeName,
-            Parameters = new Dictionary<string, string>
-            {
-                [OciReleaseParameters.RegistryKey] = registry,
-                [OciReleaseParameters.ImageKey] = image,
-                [OciReleaseParameters.VersionKey] = version,
-                [OciReleaseParameters.IncludePrereleaseKey] = ParameterText.Of(includePrerelease),
-            },
+            Parameters = parameters,
         };
     }
 }

@@ -55,6 +55,23 @@ public class InMemoryReleaseWatchConfigurationRepository
         return Task.CompletedTask;
     }
 
+    // The date of a version that was recorded without one, matched the way `IsNewAsync` matches - the watch and
+    // the version string - and answered with whether such a version is recorded at all, which is what leaves a
+    // queued version whose watch has been deleted with nothing left to date.
+    public Task<bool> UpdateEventAsync(Guid watchId, Release ev, CancellationToken stoppingToken)
+    {
+        var stored = EventsFor(watchId).FirstOrDefault(e => e.Version == ev.Version);
+
+        if (stored is null)
+        {
+            return Task.FromResult(false);
+        }
+
+        stored.PublishedAt = ev.PublishedAt;
+
+        return Task.FromResult(true);
+    }
+
     public Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
     {
         var all = watchId.HasValue
