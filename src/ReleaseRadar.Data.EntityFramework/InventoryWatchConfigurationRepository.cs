@@ -74,7 +74,9 @@ public class InventoryWatchConfigurationRepository : EfCoreRepositoryBase<Invent
             query = query.Where(v => v.SourceId == watchId);
         }
 
-        // DetectedAt is what "new" means here; the name keeps the paging order stable.
+        // DetectedAt is what "new" means here; the name keeps the paging order stable. A take of 0 asks
+        // for every row, which is what the feed answering one row per watched image reads before it
+        // does the grouping.
         query = query.OrderByDescending(v => v.DetectedAt)
             .ThenBy(v => v.Name)
             .Skip(Math.Max(skip, 0));
@@ -85,6 +87,18 @@ public class InventoryWatchConfigurationRepository : EfCoreRepositoryBase<Invent
         }
 
         return await query.ToListAsync(stoppingToken);
+    }
+
+    public async Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)
+    {
+        var query = DbContext.InventoryVersions.AsQueryable();
+
+        if (watchId.HasValue)
+        {
+            query = query.Where(v => v.SourceId == watchId);
+        }
+
+        return await query.CountAsync(stoppingToken);
     }
 
     public async Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)

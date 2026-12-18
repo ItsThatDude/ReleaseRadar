@@ -82,6 +82,29 @@ public class InMemoryReleaseWatchRepositoryTests
     }
 
     [Fact]
+    public async Task CountEventsAsync_counts_the_feed_a_page_is_cut_out_of()
+    {
+        var first = newWatch();
+        var second = newWatch();
+        var repository = new InMemoryReleaseWatchConfigurationRepository([first, second]);
+
+        await repository.SaveEventAsync(first.Id, new Release { Version = "v1.0.0" }, CancellationToken.None);
+        await repository.SaveEventAsync(first.Id, new Release { Version = "v1.1.0" }, CancellationToken.None);
+        await repository.SaveEventAsync(second.Id, new Release { Version = "1.29.0" }, CancellationToken.None);
+
+        // One watch's feed and the whole of it, which is what a page is answered with next to its rows: a
+        // page that knows the size of the feed is the one that knows whether to ask again.
+        Assert.Equal(2, await repository.CountEventsAsync(first.Id, CancellationToken.None));
+        Assert.Equal(3, await repository.CountEventsAsync(null, CancellationToken.None));
+
+        // Deleting a watch discards the versions recorded for it, and its feed shrinks with them.
+        await repository.DeleteEventsAsync(first.Id, CancellationToken.None);
+
+        Assert.Equal(0, await repository.CountEventsAsync(first.Id, CancellationToken.None));
+        Assert.Equal(1, await repository.CountEventsAsync(null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task CreateAsync_gives_a_watch_that_arrived_without_an_id_its_own()
     {
         var repository = new InMemoryReleaseWatchConfigurationRepository([]);

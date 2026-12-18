@@ -38,6 +38,10 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 - **Purpose**: View models and read services used by both the web app and the workers
 - **Functionality**:
   - View models for the wire (`ReleaseEventView`, `InventoryVersionView`)
+  - `Page` and `Page<T>` (`Page.cs`), one page of a version feed and where it sits in the whole: `Items`,
+    `Take`, `Skip`, `Total`, `HasMore` on the wire as `{items,take,skip,total,hasMore}`; `HasPrevious`,
+    `NextSkip`, `PreviousSkip` and `Range` are `[JsonIgnore]`, since the places a page can move to travel
+    as `Link` headers instead
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and shape stored versions
   - `ScanSummary`, the outcome of one scan, including the release watches an inventory scan created and removed
   - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches linked
@@ -192,6 +196,7 @@ unanswered after the token was fetched - is left to throw, naming the status the
   - `Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)`: Check if a version is new for that watch
   - `Task SaveEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Save a detected release
   - `Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`: Read stored versions, newest `DetectedAt` first
+  - `Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)`: How big the feed is that a page was cut from, which is what tells a page whether to ask again
   - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`: Discard the versions recorded for a watch
 
 ### `IInventoryWatchRepository`
@@ -200,11 +205,18 @@ unanswered after the token was fetched - is left to throw, naming the status the
   - `Task<bool> IsNewVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)`: Matches on image name *and* version
   - `Task SaveVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)`
   - `Task<List<InventoryVersion>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`
+  - `Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)`
   - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`
 
 ### Feed services
 - `ReleaseFeedService`: `GetRecentAsync`, `GetLatestAsync`, `GetLatestPerWatchAsync` (returns `ReleaseEventView`s)
 - `InventoryVersionFeedService`: `GetRecentAsync`, `GetCurrentAsync` (returns `InventoryVersionView`s)
+- The paged reads are `GetRecentPageAsync`, `GetLatestPerWatchPageAsync` and `GetCurrentPageAsync`, and they
+  answer a `Page<T>`: the `take` and `skip` come back as the ones the feed used, and `Total` is the size of
+  the whole feed
+- A feed that answers one row per watch - `GetLatestPerWatch*`, `GetCurrent*` - reads everything first
+  (take `0`) and slices the grouped rows afterwards: handing the skip to the store would skip recorded
+  versions rather than the rows that answer has. A store-backed feed counts, then pages
 - Both open their own `IServiceScope`, clamp `take`, and join in the watch name, so EF entities never reach the UI or the API
 
 ## API and UI
@@ -222,11 +234,29 @@ Release routes: `GET|POST /api/sources/releases`, `GET|PUT|DELETE /api/sources/r
 Inventory routes mirror those under `/api/sources/inventory` and `/api/inventory/versions`,
 including `GET /api/inventory/versions/current`.
 
+The version feeds are paged: `?take=&skip=` asks for a page, and the answer is a `Page<T>` - `{items,
+take, skip, total, hasMore}` - rather than a bare list, because "the newest 50" is not a page anyone can
+come back from. A `take` left out or beyond the feed's cap is answered with the page size that feed uses,
+never a `400`, and a `skip` past the end of a feed that has shrunk lands on the last row still there.
+`PagedResponses.WriteLinkHeaders` (`Api/Endpoints/PagedResponses.cs`) sends the same two numbers as `Link`
+headers with `rel="next"` and `rel="prev"`, so a client that does not read the body can walk a feed; it is
+called from the handlers, not from a middleware, and only when there is a page to point at.
+
 Pages: `/configurations` (watches plus edit/delete), the create and edit forms under
 `/configurations/releases` and `/configurations/inventory`, `/releases` and `/inventory/versions`
 (new versions, with a "Scan now" button) and `/signin`. Pages talk to the injected services
 (`IConfigurationService`, `ReleaseFeedService`, `InventoryScanService`) rather than issuing
 HTTP requests against themselves.
+
+`/releases` and `/inventory/versions` page the feed they show with the `Pager` component
+(`Components/Pager.razor`): it draws `Page.Range` - "Showing 51-100 of 123" - and a control for each
+direction the page says it can go, and the page's own `NextSkip` / `PreviousSkip` are what the click
+handlers move by. Those numbers travel in the address (`/releases?take=25&skip=50`, built by
+`QueryValues.PageUri`), which is the spelling the `Link` headers use, so a bookmarked page, a `curl`
+call and what the browser shows are the same page. The page is loaded from `Navigation.Uri` and reloaded
+by the handlers themselves: a same-route `NavigateTo` keeps the Blazor page instance alive, so
+`OnInitializedAsync` does not run again. A "Scan now" keeps the reader where they were rather than
+throwing them back to the first page.
 
 A watch form offers one field per parameter `SourceParameterSchema.ForType(type)` answers for, drawn by
 the `ParameterInput` component (`Components/ParameterInput.razor`): a text box, a URL box or a tick
@@ -350,7 +380,11 @@ and retrying with it are pinned down without a network; `src/ReleaseRadar.Shared
 `DetectedAt` ordering, `SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema`
 and `OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
 the linked watch of an image that stops being observed are pinned down - including that every registered
-source has a non-empty schema, which is what keeps a source and its form from drifting apart;
+source has a non-empty schema, which is what keeps a source and its form from drifting apart. Paging is
+pinned down in `PageTests` (the wire shape, and which numbers a page keeps to itself) and in the feed tests
+that walk a feed page after page, which is where "no row repeated, none left out", a `skip` past the end
+of a feed that has shrunk, and the total of a grouped feed being its rows rather than the versions behind
+them are settled;
 `src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`
 on their own, and everything else over an in-process host that mounts the same `SignInPipeline` calls
 `Program.cs` makes, the real API route groups and the real sign-in endpoints, with a loopback identity

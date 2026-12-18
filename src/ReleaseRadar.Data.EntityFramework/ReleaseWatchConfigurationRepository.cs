@@ -76,7 +76,8 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
         }
 
         // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and
-        // keeps the paging order stable.
+        // keeps the paging order stable. A take of 0 asks for every row, which is what the feed
+        // answering one row per watch reads before it does the grouping.
         query = query.OrderByDescending(ev => ev.DetectedAt)
             .ThenByDescending(ev => ev.PublishedAt)
             .Skip(Math.Max(skip, 0));
@@ -87,6 +88,18 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
         }
 
         return await query.ToListAsync(stoppingToken);
+    }
+
+    public async Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)
+    {
+        var query = DbContext.Releases.AsQueryable();
+
+        if (watchId.HasValue)
+        {
+            query = query.Where(ev => ev.SourceId == watchId);
+        }
+
+        return await query.CountAsync(stoppingToken);
     }
 
     public async Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)

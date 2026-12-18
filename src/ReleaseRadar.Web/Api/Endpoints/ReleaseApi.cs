@@ -124,28 +124,47 @@ public static class ReleaseApi
             : TypedResults.NotFound();
     }
 
-    private static async Task<Ok<List<ReleaseEventView>>> GetRecentEvents(
+    private static async Task<Ok<Page<ReleaseEventView>>> GetRecentEvents(
         ReleaseFeedService feed,
+        HttpRequest http,
+        HttpResponse response,
         int take = 50,
         int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetRecentAsync(null, take, skip, CancellationToken.None));
+        var page = await feed.GetRecentPageAsync(null, take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
-    private static async Task<Ok<List<ReleaseEventView>>> GetLatestPerWatch(
+    private static async Task<Ok<Page<ReleaseEventView>>> GetLatestPerWatch(
         ReleaseFeedService feed,
-        int take = 50)
+        HttpRequest http,
+        HttpResponse response,
+        int take = 50,
+        int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetLatestPerWatchAsync(take, CancellationToken.None));
+        var page = await feed.GetLatestPerWatchPageAsync(take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
-    private static async Task<Ok<List<ReleaseEventView>>> GetRecentEventsForWatch(
+    private static async Task<Ok<Page<ReleaseEventView>>> GetRecentEventsForWatch(
         ReleaseFeedService feed,
+        HttpRequest http,
+        HttpResponse response,
         Guid watchId,
         int take = 50,
         int skip = 0)
     {
-        return TypedResults.Ok(await feed.GetRecentAsync(watchId, take, skip, CancellationToken.None));
+        var page = await feed.GetRecentPageAsync(watchId, take, skip, CancellationToken.None);
+
+        PagedResponses.WriteLinkHeaders(response, http, page);
+
+        return TypedResults.Ok(page);
     }
 
     private static async Task<Results<Ok<ReleaseEventView>, NotFound>> GetLatestEventForWatch(

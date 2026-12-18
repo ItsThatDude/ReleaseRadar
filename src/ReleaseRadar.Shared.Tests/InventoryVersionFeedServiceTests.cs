@@ -40,6 +40,54 @@ public class InventoryVersionFeedServiceTests
     }
 
     [Fact]
+    public async Task GetCurrentPageAsync_totals_the_images_running_now()
+    {
+        var watch = newWatch("home-cluster");
+        var repository = new InMemoryInventoryWatchConfigurationRepository([watch]);
+
+        await repository.SaveVersionAsync(watch.Id, version("nginx", "1.29.0", Detected), CancellationToken.None);
+        await repository.SaveVersionAsync(watch.Id, version("redis", "7.2.4", Detected.AddMinutes(1)), CancellationToken.None);
+        await repository.SaveVersionAsync(watch.Id, version("nginx", "1.31.0", Detected.AddMinutes(2)), CancellationToken.None);
+
+        var feed = CreateFeed(repository);
+
+        // Three recorded observations of two images: this feed has a row per image, so a page of it is
+        // told how many images there are, and an image upgraded twice is counted once.
+        var opened = await feed.GetCurrentPageAsync(null, 1, 0, CancellationToken.None);
+        var next = await feed.GetCurrentPageAsync(null, 1, 1, CancellationToken.None);
+
+        Assert.Equal(new[] { "nginx" }, opened.Items.Select(v => v.Name).ToArray());
+        Assert.Equal(new[] { "1.31.0" }, opened.Items.Select(v => v.Version).ToArray());
+        Assert.Equal(2, opened.Total);
+        Assert.True(opened.HasMore);
+        Assert.Equal("Showing 1-1 of 2", opened.Range);
+
+        Assert.Equal(new[] { "redis" }, next.Items.Select(v => v.Name).ToArray());
+        Assert.False(next.HasMore);
+        Assert.Equal("Showing 2-2 of 2", next.Range);
+    }
+
+    [Fact]
+    public async Task GetRecentPageAsync_totals_every_observation_it_pages()
+    {
+        var watch = newWatch("home-cluster");
+        var repository = new InMemoryInventoryWatchConfigurationRepository([watch]);
+
+        await repository.SaveVersionAsync(watch.Id, version("nginx", "1.29.0", Detected), CancellationToken.None);
+        await repository.SaveVersionAsync(watch.Id, version("redis", "7.2.4", Detected.AddMinutes(1)), CancellationToken.None);
+        await repository.SaveVersionAsync(watch.Id, version("nginx", "1.31.0", Detected.AddMinutes(2)), CancellationToken.None);
+
+        var page = await CreateFeed(repository).GetRecentPageAsync(null, 2, 0, CancellationToken.None);
+
+        // This feed lists what was observed, upgrades included, so the total counts every one of them.
+        Assert.Equal(new[] { "nginx", "redis" }, page.Items.Select(v => v.Name).ToArray());
+        Assert.Equal(new[] { "1.31.0", "7.2.4" }, page.Items.Select(v => v.Version).ToArray());
+        Assert.Equal(3, page.Total);
+        Assert.True(page.HasMore);
+        Assert.Equal(2, page.NextSkip);
+    }
+
+    [Fact]
     public async Task GetCurrentAsync_keeps_the_same_image_of_two_clusters_apart()
     {
         var first = newWatch("home-cluster");
