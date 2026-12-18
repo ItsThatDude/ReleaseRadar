@@ -39,8 +39,9 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 - **Functionality**:
   - View models for the wire (`ReleaseEventView`, `InventoryVersionView`)
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and shape stored versions
-  - `ScanSummary`, the outcome of one scan
-  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
+  - `ScanSummary`, the outcome of one scan, including the release watches an inventory scan created and removed
+  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches linked
+    back to it, and answers the linked watches whose images it no longer observes
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
   - `SourceParameterSchema`, which reads the parameters a source type declares, ordered the way a form
     should offer them, and `MissingRequired(type, parameters)`, which the watch endpoints use to answer a
@@ -116,7 +117,9 @@ cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch 
   - `namespace`: Kubernetes namespace to check (default: "default")
   - `includePrerelease`: "true" or "false" to include pre-releases
   - `createReleaseWatches`: "true" or "false"; every image the watch observes becomes an `oci` release
-    watch (see `OciReleaseWatches`)
+    watch, linked back to the inventory watch that made it (see `OciReleaseWatches`)
+  - `keepReleaseWatches`: "true" or "false"; ticked, the release watches an inventory watch made stay when
+    the images they were made for are no longer observed; left off, they go with their images
 
 ## Core Interfaces and Classes
 
@@ -138,6 +141,9 @@ cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch 
   - `Name`: Friendly name for the watch
   - `Type`: Source type (e.g., "github", "oci", "http", "kubernetes")
   - `Parameters`: Key-value pairs for source-specific configuration
+  - `CreatedByInventoryWatchId`: on a release watch only, the key of the inventory watch whose scan created
+    this one, empty for a watch someone made; it is not part of a create or update body, so an edit cannot
+    set or clear it
 
 ### Parameter declarations (`ReleaseRadar.Core/Sources/Parameters`)
 - **`SourceParametersAttribute`**: on a class; says which source `Type` its properties describe
@@ -253,10 +259,25 @@ The system is designed to be extensible - new source types can be added by imple
   endpoints and are serialized with a `SemaphoreSlim`; each scan opens its own scope.
 - The web app uses the Entity Framework repositories; the standalone workers use the in-memory ones.
 - An inventory watch that sets `createReleaseWatches` gets an `oci` release watch per image it observes,
-  created by `InventoryScanService` through `OciReleaseWatches`. Only created, never updated: the created
+  created by `InventoryScanService` through `OciReleaseWatches`. They are created, never updated: the created
   watch is edited and deleted like any other, and an image some watch already tracks (matched on
-  `registry` + `image`, not on the watch's name) is skipped. The standalone inventory worker has no
-  release watch repository, so there the option only logs why it did nothing.
+  `registry` + `image`, not on the watch's name) is skipped. A watch a scan made carries
+  `CreatedByInventoryWatchId`, and that link is what lets a later scan remove the watch of an image the
+  cluster stopped running - with the versions recorded for it, as always. `OciReleaseWatches.NoLongerObserved`
+  answers only for a watch linked to that inventory watch and still of type `oci` with a readable
+  `registry` + `image`, and only while the watch still asks for release watches: set
+  `keepReleaseWatches` to `true` to keep them instead. A hand-written watch, one another inventory watch
+  made, one since edited into something else, and one whose inventory watch has itself been deleted are
+  nobody's to remove. The two counts land in `ScanSummary.CreatedWatches` / `RemovedWatches`; the
+  standalone inventory worker has no release watch repository, so there neither half happens beyond a line
+  in the log.
+- `CreatedByInventoryWatchId` is a column, not a key in `Parameters`, because a form or a `PUT` body only
+  ever replaces `Name`/`Type`/`Parameters`; the watch forms, the required-check and `WatchView` all follow
+  from the parameter class, so a new inventory setting belongs in `KubernetesInventoryParameters` and needs
+  no UI work. A new property on an entity means a new migration: run `dotnet ef migrations add <name>` from
+  `src/ReleaseRadar.Data.EntityFramework` (`dotnet ef` lives in `~/.dotnet/tools`), which regenerates
+  `ReleaseRadarDbContextModelSnapshot.cs` - never edit that snapshot by hand, or the next
+  `migrations add` diffs against a model that already has the change and writes an empty migration.
 - `CreateAsync` in every repository mints a `Guid` for a watch that arrives without one (the same
   `Id == Guid.Empty` check `SaveEventAsync` makes for an event). Callers - a watch form, a scan, a
   seeded worker - never bring a key, and the key is what every later call addresses the watch by.
@@ -291,9 +312,11 @@ The system is designed to be extensible - new source types can be added by imple
 
 `src/ReleaseRadar.Core.Tests` covers the source implementations, the version model and what the parameter
 classes declare and read back; `src/ReleaseRadar.Shared.Tests` covers deduplication, `DetectedAt` ordering,
-`SourceId` attribution, paging, feed shaping, source registration and `SourceParameterSchema` - including
-that every registered source has a non-empty schema, which is what keeps a source and its form from
-drifting apart; `src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`
+`SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema` and
+`OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
+the linked watch of an image that stops being observed are pinned down - including that every registered
+source has a non-empty schema, which is what keeps a source and its form from drifting apart;
+`src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`
 on their own, and everything else over an in-process host that mounts the same `SignInPipeline` calls
 `Program.cs` makes, the real API route groups and the real sign-in endpoints, with a loopback identity
 provider for the external flow. Nothing in the tests reaches the internet.

@@ -91,12 +91,25 @@ public class SourceParameterTests
             ["namespace"] = "production",
             ["includePrerelease"] = "true",
             ["createReleaseWatches"] = "true",
+            ["keepReleaseWatches"] = "true",
         });
 
         Assert.Equal("production", parameters.Namespace);
         Assert.Equal(string.Empty, parameters.Kubeconfig);
         Assert.True(parameters.IncludePrerelease);
         Assert.True(parameters.CreateReleaseWatches);
+        Assert.True(parameters.KeepReleaseWatches);
+
+        // A watch written before this flag existed leaves it out, and a flag left out answers false, which
+        // is what keeps such a watch behaving the way a linked one does: it loses the release watch of an
+        // image the cluster stops running.
+        var older = KubernetesInventoryParameters.ReadFrom(new Dictionary<string, string>
+        {
+            ["namespace"] = "production",
+            ["createReleaseWatches"] = "true",
+        });
+
+        Assert.False(older.KeepReleaseWatches);
     }
 
     [Fact]
