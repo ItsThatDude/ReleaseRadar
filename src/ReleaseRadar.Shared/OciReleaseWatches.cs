@@ -162,9 +162,10 @@ public static class OciReleaseWatches
             {
                 [OciReleaseParameters.RegistryKey] = image.Registry,
                 [OciReleaseParameters.ImageKey] = image.Repository,
-                // No range. A range makes the source read every tag as a version, and the tags a
-                // registry answers with include ones that are not ("latest"), so the watch is left
-                // to report all of them and narrowed from the UI afterwards if that is too many.
+                // No range: nobody writing the inventory watch knows which versions of this image they care
+                // about, so the watch reports the tags its registry answers with and is narrowed from the UI
+                // afterwards if that is too many. A range someone does type later is asked about each tag, so
+                // a tag that is not a version is simply not in it.
                 [OciReleaseParameters.VersionKey] = string.Empty,
                 // The inventory watch's own answer about pre-releases carries over to what it creates.
                 [OciReleaseParameters.IncludePrereleaseKey] = IncludePrereleaseOf(watch),
