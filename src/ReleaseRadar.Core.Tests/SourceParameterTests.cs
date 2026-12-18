@@ -94,7 +94,7 @@ public class SourceParameterTests
             ["keepReleaseWatches"] = "true",
         });
 
-        Assert.Equal("production", parameters.Namespace);
+        Assert.Equal(new[] { "production" }, parameters.Namespaces);
         Assert.Equal(string.Empty, parameters.Kubeconfig);
         Assert.True(parameters.IncludePrerelease);
         Assert.True(parameters.CreateReleaseWatches);
@@ -113,6 +113,36 @@ public class SourceParameterTests
     }
 
     [Fact]
+    public void One_namespace_box_carries_several_namespaces_and_an_empty_box_carries_none()
+    {
+        // A watch's parameters are a dictionary of strings, so the namespaces a watch looks in travel as
+        // one value: the names split on the commas, each trimmed of the spaces a typed list leaves after
+        // them, and a name that is nothing at all dropping out instead of naming an empty namespace.
+        Assert.Equal(
+            new[] { "production", "staging" },
+            KubernetesInventoryParameters.ReadFrom(new Dictionary<string, string>
+            {
+                ["namespace"] = " production ,staging, ",
+            }).Namespaces);
+
+        Assert.Equal(
+            new[] { "production", "staging" },
+            KubernetesInventoryParameters.ReadFrom(new Dictionary<string, string>
+            {
+                ["namespace"] = "production,,staging",
+            }).Namespaces);
+
+        // A box left empty, and a key a watch never set, are one answer: no namespace to ask for by name,
+        // which is what tells the source to read every namespace the cluster has.
+        Assert.Empty(KubernetesInventoryParameters.ReadFrom(new Dictionary<string, string>
+        {
+            ["namespace"] = "   ",
+        }).Namespaces);
+
+        Assert.Empty(KubernetesInventoryParameters.ReadFrom([]).Namespaces);
+    }
+
+    [Fact]
     public void A_flag_answers_true_only_for_the_text_true()
     {
         Assert.True(ParameterText.IsEnabled("true"));
@@ -122,6 +152,36 @@ public class SourceParameterTests
         Assert.False(ParameterText.IsEnabled(null));
         Assert.Equal("true", ParameterText.Of(true));
         Assert.Equal("false", ParameterText.Of(false));
+    }
+
+    [Fact]
+    public void Several_values_travel_as_one_string_that_gains_and_loses_one_at_a_time()
+    {
+        // The form draws these as one badge per value, and the two things a person does to that row - taking
+        // a badge off, typing another value in - are answered on the one string the watch keeps them in.
+        Assert.Equal(new[] { "production", "staging" }, ParameterValues.Parse("production,staging"));
+        Assert.Equal("production,staging", ParameterValues.Join([ "production", "staging" ]));
+
+        // A name clicked off is gone whichever way it was spelled in the row, and a name typed in lands
+        // trimmed: the value is the name, not the spaces around it.
+        Assert.Equal(
+            "production",
+            ParameterValues.Join(ParameterValues.Without([ "production", "staging" ], " staging ")));
+        Assert.Equal(
+            "production,staging",
+            ParameterValues.Join(ParameterValues.With([ "production" ], " staging ")));
+
+        // Typing is read by the same rules as a stored value: several names at once, and the spaces around
+        // them and the duplicates among them, are still the names they spell.
+        Assert.Equal(
+            "production,staging",
+            ParameterValues.Join(ParameterValues.With([ "production" ], " staging, staging ")));
+
+        // A value already in the list is not written twice, and a box holding nothing is not a value to add,
+        // which is what makes taking every badge off and typing nothing leave the same empty answer.
+        Assert.Equal("production", ParameterValues.Join(ParameterValues.With([ "production" ], "production")));
+        Assert.Equal("production", ParameterValues.Join(ParameterValues.With([ "production" ], "  ")));
+        Assert.Equal(string.Empty, ParameterValues.Join(ParameterValues.Without([ "production" ], "production")));
     }
 
     private static SourceParametersAttribute MarkerOf(Type declaringClass)

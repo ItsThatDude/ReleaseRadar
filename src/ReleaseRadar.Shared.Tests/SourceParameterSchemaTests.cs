@@ -53,6 +53,38 @@ public class SourceParameterSchemaTests
     }
 
     [Fact]
+    public void ForType_says_which_parameter_names_several_values()
+    {
+        // A parameter declared by a list of strings is what tells a form to draw its value as one badge per
+        // value, each removable on its own, instead of one string to retype - the watch still carries them
+        // as the one comma-separated value. The namespaces of a `kubernetes` watch are the only such
+        // parameter today, and neither a flag nor a box to fetch is ever one.
+        var kubernetes = SourceParameterSchema.ForType("kubernetes");
+
+        Assert.Equal(
+            new[] { KubernetesInventoryParameters.NamespaceKey },
+            kubernetes.Where(parameter => parameter.IsMultiValue).Select(parameter => parameter.Key).ToArray());
+
+        Assert.Equal(
+            new[]
+            {
+                KubernetesInventoryParameters.KubeconfigKey,
+                KubernetesInventoryParameters.ContextKey,
+            },
+            kubernetes
+                .Where(parameter => !parameter.IsMultiValue && parameter.Kind != ParameterKind.Boolean)
+                .Select(parameter => parameter.Key)
+                .ToArray());
+
+        Assert.DoesNotContain(SourceParameterSchema.ForType("github"), parameter => parameter.IsMultiValue);
+        Assert.DoesNotContain(SourceParameterSchema.ForType("oci"), parameter => parameter.IsMultiValue);
+
+        // A key nothing describes falls back to a plain box, which is what lets an unknown key of a known
+        // type be edited without becoming something it was never declared to be.
+        Assert.False(SourceParameterDescriptor.Empty.IsMultiValue);
+    }
+
+    [Fact]
     public void ForType_offers_a_watch_a_value_to_start_with()
     {
         var kubernetes = SourceParameterSchema.ForType("kubernetes");
@@ -67,6 +99,15 @@ public class SourceParameterSchemaTests
                 .Where(parameter => parameter.Kind == ParameterKind.Boolean)
                 .Select(parameter => parameter.Default)
                 .ToArray());
+
+        // Naming no namespace at all is an answer rather than an omission - empty asks for every namespace
+        // in the cluster - so the box is not required, and one box carries several names when the person
+        // configuring a watch separates them with commas.
+        var namespaces = kubernetes.Single(parameter => parameter.Key == KubernetesInventoryParameters.NamespaceKey);
+
+        Assert.Equal("Namespaces", namespaces.Label);
+        Assert.False(namespaces.Required);
+        Assert.Contains("every namespace", namespaces.Help);
 
         // The flag about the release watches this watch made comes after the one that asks for them,
         // and starts unticked: a watch that unticks nothing loses the watch of an image it stops seeing.
@@ -133,6 +174,25 @@ public class SourceParameterSchemaTests
             ["repo"] = "vscode",
             ["version"] = string.Empty,
             ["includePrerelease"] = "false",
+        }));
+    }
+
+    [Fact]
+    public void MissingRequired_lets_a_kubernetes_watch_name_no_namespace()
+    {
+        // The one box a watch has for its namespaces carries several names, and an empty one asks the
+        // cluster for all of them, so a watch that answers nothing here is a watch someone meant: it saves
+        // as a cluster-wide watch instead of being told a parameter is missing.
+        Assert.Empty(SourceParameterSchema.MissingRequired("kubernetes", new Dictionary<string, string>
+        {
+            ["namespace"] = string.Empty,
+        }));
+
+        Assert.Empty(SourceParameterSchema.MissingRequired("kubernetes", []));
+
+        Assert.Empty(SourceParameterSchema.MissingRequired("kubernetes", new Dictionary<string, string>
+        {
+            ["namespace"] = "production, staging",
         }));
     }
 
