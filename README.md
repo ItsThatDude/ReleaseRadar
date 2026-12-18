@@ -115,7 +115,7 @@ and the `SourceId` of the watch that observed them.
 - **Parameters**:
   - `kubeconfig`: Path to kubeconfig file (optional, uses in-cluster config if not specified)
   - `context`: Kubernetes context to use (optional)
-  - `namespace`: Kubernetes namespace to check (default: "default")
+  - `namespace`: Comma-separated Kubernetes namespaces to check (default: "default"); left empty it checks every namespace
   - `includePrerelease`: "true" or "false" to include pre-releases
   - `createReleaseWatches`: "true" or "false" (see below)
   - `keepReleaseWatches`: "true" or "false" (see below)
@@ -179,7 +179,13 @@ order a form should offer it in. Everything but the kind can be left out: an uns
 property name, an unset label that name read as words (`repo` is offered as "Repository"), and a parameter
 is required unless it says otherwise. The class itself is marked `SourceParameters("<type>")`, naming the
 type the way a watch does. A flag is a `bool` in that class and the text `"true"` in a watch, which is how
-the sources read it (`ParameterText`).
+the sources read it (`ParameterText`). A parameter that names several values stays one string for the same
+reason: the `namespace` of a `kubernetes` watch carries its namespaces separated by commas and reads back as
+a list, and an empty value is an answer rather than a missing one - it means every namespace in the cluster.
+Declaring that property as a list of strings is what the schema answers as `IsMultiValue`, and the form then
+shows the value as one badge per name, each carrying an ✗ to take that name back out, with a box at the end
+of the row to type another one into. `ParameterValues` is the split and join both the form and the source read
+by, so the badges and the stored string cannot disagree.
 
 The source reads the same class - `GitHubReleaseParameters.ReadFrom(config.Parameters)` - so a scan and a
 form cannot disagree about a key's spelling. `SourceParameterSchema` is how the rest of the application
@@ -339,4 +345,27 @@ To use the Kubernetes inventory source, specify configuration parameters like:
 }
 ```
 
-Note: The Kubernetes integration requires appropriate RBAC permissions to read pods in the specified namespace.
+The `namespace` parameter takes as many namespaces as you separate with commas - `"production, staging"`
+is watched as two namespaces, asked for one after the other - and left empty it watches the whole cluster
+in a single request, which is what a watch that says nothing about namespaces means:
+
+```json
+{
+  "type": "kubernetes",
+  "name": "everything-the-cluster-runs",
+  "parameters": {
+    "namespace": "",
+    "createReleaseWatches": "true"
+  }
+}
+```
+
+Namespaces are asked for, never guessed at: a watch that names none asks for all of them, and one that
+names several asks for each. One entry is recorded per image however many namespaces run it, since what the
+watch observes is the image and the version it is on. A namespace this watch cannot read stops the whole
+read rather than leaving it half answered, because a partial inventory would look like the images of the
+namespaces it missed had stopped running - and a watch with `createReleaseWatches` removes the release watch
+of an image it no longer observes.
+
+Note: The Kubernetes integration needs permission to read pods where the watch looks: in the namespaces it
+names, or across the cluster when it names none.

@@ -2,7 +2,7 @@ using ReleaseRadar.Core.Sources.Parameters;
 
 namespace ReleaseRadar.Core.Sources.Inventory;
 
-/// The parameters a `kubernetes` watch carries: where to find a cluster, which part of it to look in,
+/// The parameters a `kubernetes` watch carries: where to find a cluster, which parts of it to look in,
 /// and what to do with the images it sees. A kubeconfig path is not required because a watch with none
 /// reads the cluster it runs in, and a flag is a bool here while it travels as the text "true" in a
 /// watch's parameters.
@@ -34,10 +34,19 @@ public sealed class KubernetesInventoryParameters
         Order = 2)]
     public string Context { get; set; } = string.Empty;
 
-    /// The namespace whose pods to look at. The default is the one Kubernetes itself calls "default";
-    /// the source sends what the watch says, so the form filling in the default is what makes it visible.
-    [SourceParameter(Key = NamespaceKey, Default = "default", Hint = "default", Order = 3)]
-    public string Namespace { get; set; } = string.Empty;
+    /// The namespaces whose pods to look at. A watch's parameters are a dictionary of strings, so one box
+    /// carries them: the names separated by commas, and the source asks for each of them in turn. A box
+    /// left empty asks for every namespace in the cluster, which is what makes it not required, and the
+    /// key stays the singular `namespace` a watch has always kept its answer under. Being a list of strings
+    /// is also what tells the form to draw the value as one badge per name, each removable on its own.
+    [SourceParameter(
+        Key = NamespaceKey,
+        Required = false,
+        Default = "default",
+        Hint = "production, staging",
+        Help = "Type the names separated by commas; each one becomes a badge to remove. Leave empty to watch every namespace in the cluster.",
+        Order = 3)]
+    public List<string> Namespaces { get; set; } = [];
 
     /// Whether pre-releases count as versions.
     [SourceParameter(
@@ -71,14 +80,16 @@ public sealed class KubernetesInventoryParameters
         Order = 6)]
     public bool KeepReleaseWatches { get; set; }
 
-    /// The values a watch carries, as this class reads them.
+    /// The values a watch carries, as this class reads them. The namespaces come back as a list because that
+    /// is what the source asks for - one read per name, or the whole cluster when the list is empty - while
+    /// the watch keeps them as the one value <see cref="ParameterValues"/> splits.
     public static KubernetesInventoryParameters ReadFrom(Dictionary<string, string> parameters)
     {
         return new KubernetesInventoryParameters
         {
             Kubeconfig = parameters.GetValueOrDefault(KubeconfigKey, string.Empty),
             Context = parameters.GetValueOrDefault(ContextKey, string.Empty),
-            Namespace = parameters.GetValueOrDefault(NamespaceKey, string.Empty),
+            Namespaces = ParameterValues.Parse(parameters.GetValueOrDefault(NamespaceKey)),
             IncludePrerelease = ParameterText.IsEnabled(parameters.GetValueOrDefault(IncludePrereleaseKey)),
             CreateReleaseWatches = ParameterText.IsEnabled(parameters.GetValueOrDefault(CreateReleaseWatchesKey)),
             KeepReleaseWatches = ParameterText.IsEnabled(parameters.GetValueOrDefault(KeepReleaseWatchesKey)),

@@ -16,58 +16,40 @@ public class KubernetesInventorySource : IInventorySource
     {
     }
 
-    public async Task<IReadOnlyList<InventoryVersion>> GetInventoryAsync(InventoryWatchConfiguration config, CancellationToken token)
+    public async Task<IReadOnlyList<InventoryVersion>> GetInventoryAsync(
+        InventoryWatchConfiguration config,
+        CancellationToken token)
     {
-        // Get configuration parameters
         var parameters = KubernetesInventoryParameters.ReadFrom(config.Parameters);
 
-        // Get image information from the cluster
-        var imageList = new List<string>();
-        
-        try
+        // What to ask the cluster for: one request per namespace the watch names, or one request for
+        // every namespace in it when the box was left empty. Several namespaces are several requests, and
+        // one of them failing stops the whole read rather than answering with the namespaces that did
+        // work: a half inventory would read as the images of the rest having stopped running, which for a
+        // watch that creates a release watch per image it observes means throwing away watches for images
+        // that are still running. A failure travels out of here for the same reason - the scan treats a
+        // source that could not answer as a watch to skip, and an empty answer as a cluster with nothing
+        // running in it.
+        var client = CreateClient(parameters.Kubeconfig, parameters.Context);
+        var pods = new List<V1Pod>();
+
+        if (parameters.Namespaces.Count == 0)
         {
-            // Initialize Kubernetes client
-            var client = await GetKubernetesClient(parameters.Kubeconfig, parameters.Context);
-            
-            // Get pods in the specified namespace
-            var pods = await client.ListNamespacedPodAsync(parameters.Namespace, cancellationToken: token);
-            
-            // Extract image names from pods
-            foreach (var pod in pods.Items)
+            pods.AddRange((await client.ListPodForAllNamespacesAsync(cancellationToken: token)).Items);
+        }
+        else
+        {
+            foreach (var nameSpace in parameters.Namespaces)
             {
-                foreach (var container in pod.Spec.Containers)
-                {
-                    if (!string.IsNullOrEmpty(container.Image))
-                    {
-                        imageList.Add(container.Image);
-                    }
-                }
-                
-                // Also check init containers
-                if (pod.Spec.InitContainers != null)
-                {
-                    foreach (var container in pod.Spec.InitContainers)
-                    {
-                        if (!string.IsNullOrEmpty(container.Image))
-                        {
-                            imageList.Add(container.Image);
-                        }
-                    }
-                }
+                pods.AddRange((await client.ListNamespacedPodAsync(nameSpace, cancellationToken: token)).Items);
             }
         }
-        catch (Exception ex)
-        {
-            // Log error or handle appropriately
-            // For now, return empty list if there's an error
-            Console.WriteLine($"Error accessing Kubernetes cluster: {ex.Message}");
-            return [];
-        }
 
-        // Convert images to release events (inventory items)
+        // The images those pods run, and one entry per image however many pods or namespaces run it: what
+        // this watch observes is an image and the version it is on, not the namespace it sits in.
         var versions = new List<InventoryVersion>();
-        
-        foreach (var image in imageList.Distinct())
+
+        foreach (var image in pods.SelectMany(pod => ImagesOf(pod)).Distinct())
         {
             var (name, version) = SplitImageReference(image);
 
@@ -75,11 +57,39 @@ public class KubernetesInventorySource : IInventorySource
             {
                 Name = name,
                 Version = version,
-                SourceId = config.Id
+                SourceId = config.Id,
             });
         }
 
         return versions;
+    }
+
+    // The images a pod runs: the containers it starts with and the ones that run before it, and nothing
+    // where a container carries no image to speak of.
+    private static List<string> ImagesOf(V1Pod pod)
+    {
+        var images = new List<string>();
+
+        foreach (var container in pod.Spec.Containers)
+        {
+            if (!string.IsNullOrEmpty(container.Image))
+            {
+                images.Add(container.Image);
+            }
+        }
+
+        if (pod.Spec.InitContainers != null)
+        {
+            foreach (var container in pod.Spec.InitContainers)
+            {
+                if (!string.IsNullOrEmpty(container.Image))
+                {
+                    images.Add(container.Image);
+                }
+            }
+        }
+
+        return images;
     }
 
     // A reference may have no tag ("nginx"), and the registry part may carry a port
@@ -97,19 +107,14 @@ public class KubernetesInventorySource : IInventorySource
         return (image[..tag], image[(tag + 1)..]);
     }
 
-    private async Task<k8s.Kubernetes> GetKubernetesClient(string kubeconfigPath, string context)
+    // A kubeconfig path is what a watch that runs somewhere other than the cluster supplies; with none,
+    // this application reads the cluster it runs in, the same answer the parameter's help gives.
+    private static Kubernetes CreateClient(string kubeconfigPath, string context)
     {
-        // If kubeconfig is not specified, use default in-cluster config
-        if (string.IsNullOrEmpty(kubeconfigPath))
-        {
-            var config = KubernetesClientConfiguration.InClusterConfig();
-            return new k8s.Kubernetes(config);
-        }
-        else
-        {
-            // Use specified kubeconfig file
-            var config = KubernetesClientConfiguration.BuildConfigFromConfigFile(kubeconfigPath, context);
-            return new k8s.Kubernetes(config);
-        }
+        var configuration = string.IsNullOrEmpty(kubeconfigPath)
+            ? KubernetesClientConfiguration.InClusterConfig()
+            : KubernetesClientConfiguration.BuildConfigFromConfigFile(kubeconfigPath, context);
+
+        return new Kubernetes(configuration);
     }
 }

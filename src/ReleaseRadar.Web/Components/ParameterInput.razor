@@ -1,9 +1,10 @@
 @using ReleaseRadar.Core.Sources.Parameters
 
 @* One parameter of a watch, shown as the control the kind of its value asks for: a box for text, a URL
-   box for something to fetch, a tick box for a flag. The label, the default, the example and the line of
-   help all come from the class that describes the parameters of the source type, so nothing here knows
-   about any particular source. *@
+   box for something to fetch, a tick box for a flag, and a row of badges for a parameter naming several
+   values at once - one badge per value, each carrying an ✗ to take it back out. The label, the default, the
+   example and the line of help all come from the class that describes the parameters of the source type,
+   so nothing here knows about any particular source. *@
 
 <div class="mb-2">
     @if (Descriptor.Kind == ParameterKind.Boolean)
@@ -16,7 +17,31 @@
     else
     {
         <label class="form-label" for="param-@Descriptor.Key">@Label</label>
-        @if (Descriptor.Kind == ParameterKind.Url)
+        @if (Descriptor.IsMultiValue)
+        {
+            @* Several values travel as the one comma-separated string on the watch, and the badges are how
+               that string is shown rather than spelled out: what the watch holds now is one badge per value,
+               each taking its own value back out, and the box at the end of the row is where another value is
+               typed - it joins the string when Enter or Tab moves out of the box. *@
+            <div class="parameter-badges" role="group" aria-label="@($"Values of {Label}")">
+                @foreach (var value in _values)
+                {
+                    <span class="parameter-badge">
+                        <span class="parameter-badge-value">@value</span>
+                        <button class="parameter-badge-remove"
+                                type="button"
+                                aria-label="@($"Remove {value} from {Descriptor.Label}")"
+                                @onclick="() => RemoveValue(value)">✗</button>
+                    </span>
+                }
+                @if (_values.Count == 0)
+                {
+                    <span class="parameter-badge-none">Nothing set</span>
+                }
+                <input class="parameter-value-entry" type="text" id="param-@Descriptor.Key" placeholder="@Descriptor.Hint" @bind="_typing" @bind:after="CommitTypedValue" />
+            </div>
+        }
+        else if (Descriptor.Kind == ParameterKind.Url)
         {
             <input class="form-control" type="url" id="param-@Descriptor.Key" placeholder="@Descriptor.Hint" @bind="_text" @bind:after="CommitText" />
         }
@@ -41,11 +66,17 @@
     [Parameter] public string Value { get; set; } = string.Empty;
 
     // Where a value the person editing just entered goes: the key it belongs to and the text to store,
-    // which for a flag is "true" or "false" like anywhere else in a watch's parameters.
+    // which for a flag is "true" or "false" and for several values is those values separated by commas,
+    // like anywhere else in a watch's parameters.
     [Parameter] public Action<string, string>? Changed { get; set; }
 
     private string _text = string.Empty;
     private bool _checked = false;
+
+    // The values a multi-value parameter holds now, drawn as one badge each, and the value being typed
+    // into the end of that row which is not a badge yet.
+    private List<string> _values = [];
+    private string _typing = string.Empty;
 
     // The parameter this component last answered for. A page hands a new value down whenever it renders,
     // and the value this component just wrote back is not a change to start over with.
@@ -75,6 +106,13 @@
         {
             _checked = ParameterText.IsEnabled(Value);
         }
+        else if (Descriptor.IsMultiValue)
+        {
+            // The badges follow the value the watch carries, and the box at the end of the row keeps whatever
+            // is in the middle of being typed: a value arriving from the page is not a reason to throw away
+            // the keystrokes that are part way through naming another one.
+            _values = ParameterValues.Parse(Value);
+        }
         else
         {
             _text = Value;
@@ -89,6 +127,24 @@
     private void CommitFlag()
     {
         Commit(ParameterText.Of(_checked));
+    }
+
+    // A badge clicked: its value leaves the list, and the list is written back as the string the watch
+    // keeps its values in. A value named in the box is committed the same way, and a value already there
+    // is not written twice.
+    private void RemoveValue(string value)
+    {
+        _values = ParameterValues.Without(_values, value);
+
+        Commit(ParameterValues.Join(_values));
+    }
+
+    private void CommitTypedValue()
+    {
+        _values = ParameterValues.With(_values, _typing);
+        _typing = string.Empty;
+
+        Commit(ParameterValues.Join(_values));
     }
 
     private void Commit(string value)

@@ -100,7 +100,8 @@ public static class SourceParameterSchema
     private static SourceParameterDescriptor Describe(PropertyInfo property, SourceParameterAttribute declared)
     {
         // What an attribute leaves unset comes from the property it sits on: the key is its camel-cased
-        // name, the label that name read as words. So a parameter needing no special wording says only
+        // name, the label that name read as words, and whether the parameter names several values at once
+        // by that property being a list of strings. So a parameter needing no special wording says only
         // what kind of value it holds, and the const the scan reads by stays the one thing spelled out.
         return new SourceParameterDescriptor(
             Key: string.IsNullOrEmpty(declared.Key) ? KeyOf(property.Name) : declared.Key,
@@ -110,7 +111,18 @@ public static class SourceParameterSchema
             Default: declared.Default,
             Hint: declared.Hint,
             Help: declared.Help,
-            Order: declared.Order);
+            Order: declared.Order,
+            IsMultiValue: CarriesSeveralValues(property, declared.Kind));
+    }
+
+    // A parameter whose declared property is a list of strings names several values, which a form shows
+    // as one badge per value. A plain string stays one value however it is worded, and a flag is never a
+    // list: `string` implements IEnumerable<char>, so only a sequence of strings answers here.
+    private static bool CarriesSeveralValues(PropertyInfo property, ParameterKind kind)
+    {
+        return kind == ParameterKind.Boolean
+            ? false
+            : typeof(IEnumerable<string>).IsAssignableFrom(property.PropertyType);
     }
 
     private static string KeyOf(string propertyName)

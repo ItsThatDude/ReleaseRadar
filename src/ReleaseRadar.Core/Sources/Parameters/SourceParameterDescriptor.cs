@@ -12,7 +12,11 @@ public record SourceParameterDescriptor(
     string Default,
     string Hint,
     string Help,
-    int Order)
+    int Order,
+    /// Whether the parameter names more than one value, which the property it is declared by answers by
+    /// being a list of strings: the watch still carries them as the one delimited string, and a form draws
+    /// that string as one badge per value. See <see cref="ParameterValues"/>.
+    bool IsMultiValue = false)
 {
     /// The parameter to render when nothing was handed over: a plain text box with no label and nothing in
     /// it. A page offers a field only for a parameter the type declares - a key it knows nothing about stays

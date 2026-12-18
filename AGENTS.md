@@ -114,7 +114,7 @@ cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch 
 - **Parameters**:
   - `kubeconfig`: Path to kubeconfig file (optional, uses in-cluster config if not specified)
   - `context`: Kubernetes context to use (optional)
-  - `namespace`: Kubernetes namespace to check (default: "default")
+  - `namespace`: Comma-separated Kubernetes namespaces to check (default: "default"); empty checks every namespace
   - `includePrerelease`: "true" or "false" to include pre-releases
   - `createReleaseWatches`: "true" or "false"; every image the watch observes becomes an `oci` release
     watch, linked back to the inventory watch that made it (see `OciReleaseWatches`)
@@ -289,6 +289,18 @@ The system is designed to be extensible - new source types can be added by imple
 - A flag stays the text `"true"` / `"false"` in a watch's parameters, which is a `bool` only inside a
   parameter class: read it with `ParameterText.IsEnabled` and write it with `ParameterText.Of`. The wire shape
   of `Parameters` is a `Dictionary<string, string>` and is not changed by this.
+- A parameter naming several values stays one string for the same reason: the value is one delimited string
+  on the wire and a list only inside the parameter class, split and joined by `ParameterValues` (`Kubernetes
+  InventoryParameters.Namespaces` reads `namespace` this way, dropping the empty entries a typed list leaves
+  behind). Declaring that property as a list of strings is what `SourceParameterSchema` answers as
+  `IsMultiValue`, and `ParameterInput` then draws the value as one badge per entry - each carrying an ✗ that
+  takes that value out of the string - with a box at the end of the row to type another one into. The kind
+  stays `Text`, there is no new `ParameterKind`, and the wire shape stays a string.
+- A source that cannot answer says so by throwing: `GetInventoryAsync` / `CheckAsync` failures travel to the
+  scan service, which logs them and skips that watch. Returning an empty list instead means "this cluster
+  runs nothing", which for an inventory watch asking for release watches removes the linked watch - and the
+  recorded versions - of every image it failed to see. Read every namespace, or the whole cluster, before
+  building any version, so one unreadable namespace cannot half-answer a scan.
 - `SourceParameterSchema.ForType` answers nothing for a type it cannot find a declaration for, and
   `MissingRequired` leaves unknown keys alone: a source is free to read a parameter the web app knows
   nothing about, so a watch of a `fake` or `test` type still saves.
