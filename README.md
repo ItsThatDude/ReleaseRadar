@@ -64,6 +64,7 @@ second insert of the same version fail, which the repositories treat as "already
   - `ScanSummary`, the outcome of one scan
   - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
+  - `SourceParameterSchema`, which reads what a source type asks of the person configuring a watch
 
 ## Version model
 
@@ -144,6 +145,38 @@ one an earlier scan made - is skipped, so repeated scans do not pile up copies. 
 This needs somewhere to store the watch. The web app has the Entity Framework repository, so scans
 there create them; the standalone inventory worker keeps only inventory watches in memory, so there
 the option does nothing beyond a line in the log.
+
+## Watch parameters
+
+A watch carries its parameters as a dictionary of strings, and that stays the wire shape. What a source
+type asks for, and what each value deserves in a form, is declared once per type by a parameter class:
+
+| Type | Parameters class |
+| --- | --- |
+| `github` | `GitHubReleaseParameters` |
+| `oci` | `OciReleaseParameters` |
+| `kubernetes` | `KubernetesInventoryParameters` |
+
+Every property of such a class is marked `SourceParameter` with the key it is stored under, the label to
+show above it, the kind of control its value asks for (`Text`, `Url` or `Boolean`), whether a watch may
+leave it out, what the field starts with, an example to offer in the box, a line of help under it, and the
+order a form should offer it in. Everything but the kind can be left out: an unset key becomes the camel-cased
+property name, an unset label that name read as words (`repo` is offered as "Repository"), and a parameter
+is required unless it says otherwise. The class itself is marked `SourceParameters("<type>")`, naming the
+type the way a watch does. A flag is a `bool` in that class and the text `"true"` in a watch, which is how
+the sources read it (`ParameterText`).
+
+The source reads the same class - `GitHubReleaseParameters.ReadFrom(config.Parameters)` - so a scan and a
+form cannot disagree about a key's spelling. `SourceParameterSchema` is how the rest of the application
+finds the declaration: it looks for the class marked with a type name across the loaded assemblies, the way
+`SourceRegistration` finds the sources themselves, so a new source type brings its own fields and nothing
+has to be registered.
+
+The create and edit forms offer one field per declared parameter - a text box, a URL box or a tick box -
+starting each one off with its default, and a field that is not required says so in its label. The `POST`
+and `PUT` watch endpoints check the required parameters too and answer `400` naming the keys that are
+missing; a key the type says nothing about is left alone, since a source is free to read a parameter this
+application has never heard of.
 
 ## Version API
 
@@ -267,9 +300,10 @@ from the web app's API.
 
 ## Tests
 
-`dotnet test ReleaseRadar.slnx` runs `ReleaseRadar.Core.Tests` (the source implementations and
-the version model) and `ReleaseRadar.Shared.Tests` (deduplication, `DetectedAt` ordering, paging,
-feed shaping, source registration).
+`dotnet test ReleaseRadar.slnx` runs `ReleaseRadar.Core.Tests` (the source implementations, the version
+model and what a source type declares about its parameters), `ReleaseRadar.Shared.Tests` (deduplication,
+`DetectedAt` ordering, paging, feed shaping, source registration and the parameter schema) and
+`ReleaseRadar.Web.Tests` (the sign-in layer).
 
 ## Kubernetes Integration
 

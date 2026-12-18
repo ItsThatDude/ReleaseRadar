@@ -182,8 +182,8 @@ public class InventoryScanService
             _logger.LogInformation(
                 "Release watch created for the observed image {Image} ({Registry}/{Repository})",
                 created.Name,
-                created.Parameters[OciReleaseSource.RegistryParameter],
-                created.Parameters[OciReleaseSource.ImageParameter]);
+                created.Parameters[OciReleaseParameters.RegistryKey],
+                created.Parameters[OciReleaseParameters.ImageKey]);
         }
     }
 }

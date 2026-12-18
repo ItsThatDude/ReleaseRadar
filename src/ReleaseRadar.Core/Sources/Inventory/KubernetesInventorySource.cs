@@ -5,7 +5,12 @@ namespace ReleaseRadar.Core.Sources.Inventory;
 
 public class KubernetesInventorySource : IInventorySource
 {
-    public string Type => "kubernetes";
+    // The type name a watch uses to pick this source. Its parameters are declared in
+    // KubernetesInventoryParameters, which is marked with this name, so the form and the scan read the
+    // same keys.
+    public const string TypeName = "kubernetes";
+
+    public string Type => TypeName;
 
     public KubernetesInventorySource()
     {
@@ -14,10 +19,7 @@ public class KubernetesInventorySource : IInventorySource
     public async Task<IReadOnlyList<InventoryVersion>> GetInventoryAsync(InventoryWatchConfiguration config, CancellationToken token)
     {
         // Get configuration parameters
-        var kubeconfigPath = config.Parameters.GetValueOrDefault("kubeconfig", "");
-        var context = config.Parameters.GetValueOrDefault("context", "");
-        var namespaceName = config.Parameters.GetValueOrDefault("namespace", "");
-        var includePrerelease = config.Parameters.GetValueOrDefault("includePrerelease", "false");
+        var parameters = KubernetesInventoryParameters.ReadFrom(config.Parameters);
 
         // Get image information from the cluster
         var imageList = new List<string>();
@@ -25,10 +27,10 @@ public class KubernetesInventorySource : IInventorySource
         try
         {
             // Initialize Kubernetes client
-            var client = await GetKubernetesClient(kubeconfigPath, context);
+            var client = await GetKubernetesClient(parameters.Kubeconfig, parameters.Context);
             
             // Get pods in the specified namespace
-            var pods = await client.ListNamespacedPodAsync(namespaceName, cancellationToken: token);
+            var pods = await client.ListNamespacedPodAsync(parameters.Namespace, cancellationToken: token);
             
             // Extract image names from pods
             foreach (var pod in pods.Items)

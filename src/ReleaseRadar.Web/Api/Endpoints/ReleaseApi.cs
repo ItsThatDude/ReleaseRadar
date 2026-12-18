@@ -217,6 +217,11 @@ public static class ReleaseApi
             problems.Add("parameter names cannot be empty");
         }
 
+        // What a watch of this type has to carry comes from the class describing its parameters, so a
+        // missing value is answered the same way here as the form keeps the field ready for it. A key
+        // the type says nothing about is left alone: a source may read one this application does not.
+        problems.AddRange(SourceParameterSchema.MissingRequired(body.Type, body.Parameters ?? []));
+
         return problems;
     }
 }

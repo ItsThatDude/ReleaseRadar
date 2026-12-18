@@ -5,7 +5,11 @@ namespace ReleaseRadar.Core.Sources.Releases;
 
 public class GitHubReleaseSource : HttpReleaseSource
 {
-    public override string Type => "github";
+    // The type name a watch uses to pick this source. The parameters it reads are declared in
+    // GitHubReleaseParameters, which is marked with this name, so the form and the scan share them.
+    public const string TypeName = "github";
+
+    public override string Type => TypeName;
 
     public GitHubReleaseSource(IHttpClientFactory clientFactory)
         : base(clientFactory) {}
@@ -16,12 +20,9 @@ public class GitHubReleaseSource : HttpReleaseSource
     {
         var _http = HttpClientFactory.CreateClient(nameof(GitHubReleaseSource));
 
-        var owner = config.Parameters.GetValueOrDefault("owner", "");
-        var repo = config.Parameters.GetValueOrDefault("repo", "");
-        var includePrerelease = config.Parameters.GetValueOrDefault("includePrerelease", "");
-        var version = config.Parameters.GetValueOrDefault("version", "");
+        var parameters = GitHubReleaseParameters.ReadFrom(config.Parameters);
 
-        var url = $"https://api.github.com/repos/{owner}/{repo}/releases";
+        var url = $"https://api.github.com/repos/{parameters.Owner}/{parameters.Repository}/releases";
 
         var releases = await _http.GetFromJsonAsync<List<GitHubRelease>>(url, token);
 
@@ -32,9 +33,9 @@ public class GitHubReleaseSource : HttpReleaseSource
 
         var linq = releases.AsQueryable();
 
-        if (!string.IsNullOrWhiteSpace(version)) {
-            var semver = new SemanticVersioning.Range(version);
-            linq = linq.Where(v => semver.IsSatisfied(SemanticVersioning.Version.Parse(v.TagName, true), includePrerelease == "true"));
+        if (!string.IsNullOrWhiteSpace(parameters.Version)) {
+            var semver = new SemanticVersioning.Range(parameters.Version);
+            linq = linq.Where(v => semver.IsSatisfied(SemanticVersioning.Version.Parse(v.TagName, true), parameters.IncludePrerelease));
         }
 
         return linq

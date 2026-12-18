@@ -36,24 +36,31 @@ public static class SourceRegistration
         }
     }
 
-    // The implementations live in ReleaseRadar.Core rather than the entry assembly, so
-    // searching the entry assembly alone would register nothing.
+    // The implementations live in ReleaseRadar.Core rather than the entry assembly, so searching the entry
+    // assembly alone would register nothing.
     private static List<Type> ImplementationsOf(Type @interface)
     {
         var implementations = new List<Type>();
 
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        foreach (var type in AllLoadedTypes())
         {
-            foreach (var type in LoadedTypes(assembly))
+            if (@interface.IsAssignableFrom(type) && !type.IsInterface && !type.IsAbstract)
             {
-                if (@interface.IsAssignableFrom(type) && !type.IsInterface && !type.IsAbstract)
-                {
-                    implementations.Add(type);
-                }
+                implementations.Add(type);
             }
         }
 
         return implementations;
+    }
+
+    // Every type of every loaded assembly, which is also what <see cref="SourceParameterSchema"/> reads
+    // through: a type of an assembly that cannot be read contributes nothing instead of spoiling the search.
+    internal static IEnumerable<Type> AllLoadedTypes()
+    {
+        return AppDomain.CurrentDomain
+            .GetAssemblies()
+            .Select(assembly => LoadedTypes(assembly))
+            .SelectMany(type => type);
     }
 
     private static Type[] LoadedTypes(Assembly assembly)
