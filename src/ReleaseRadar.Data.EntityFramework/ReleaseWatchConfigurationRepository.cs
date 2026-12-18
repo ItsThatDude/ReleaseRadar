@@ -11,6 +11,18 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
     {
     }
 
+    // A watch that arrives without a key gets one here: the key is what the caller addresses the
+    // watch by afterwards, and the table cannot hold two watches that have none.
+    public override Task<ReleaseWatchConfiguration> CreateAsync(ReleaseWatchConfiguration watch, CancellationToken stoppingToken)
+    {
+        if (watch.Id == Guid.Empty)
+        {
+            watch.Id = Guid.NewGuid();
+        }
+
+        return base.CreateAsync(watch, stoppingToken);
+    }
+
     public override Task<List<ReleaseWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)
     {
         return DbContext.ReleaseWatchConfigurations.ToListAsync(stoppingToken);

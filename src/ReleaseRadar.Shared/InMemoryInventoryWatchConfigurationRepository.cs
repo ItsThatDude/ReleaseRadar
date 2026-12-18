@@ -13,6 +13,18 @@ public class InMemoryInventoryWatchConfigurationRepository
         _versions = new Dictionary<Guid, List<InventoryVersion>>();
     }
 
+    // A watch that arrives without a key gets one here: the key is what the caller addresses the
+    // watch by afterwards, and the store cannot hold two watches that have none.
+    public override Task<InventoryWatchConfiguration> CreateAsync(InventoryWatchConfiguration watch, CancellationToken stoppingToken)
+    {
+        if (watch.Id == Guid.Empty)
+        {
+            watch.Id = Guid.NewGuid();
+        }
+
+        return base.CreateAsync(watch, stoppingToken);
+    }
+
     public Task<bool> IsNewVersionAsync(Guid id, InventoryVersion version, CancellationToken stoppingToken)
     {
         return Task.FromResult(!VersionsFor(id).Any(v => v.Name == version.Name && v.Version == version.Version));

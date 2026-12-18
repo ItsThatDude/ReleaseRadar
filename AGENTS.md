@@ -40,6 +40,7 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - View models for the wire (`ReleaseEventView`, `InventoryVersionView`)
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and shape stored versions
   - `ScanSummary`, the outcome of one scan
+  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
   - In-memory repositories used by the standalone workers
 
@@ -104,6 +105,8 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
   - `context`: Kubernetes context to use (optional)
   - `namespace`: Kubernetes namespace to check (default: "default")
   - `includePrerelease`: "true" or "false" to include pre-releases
+  - `createReleaseWatches`: "true" or "false"; every image the watch observes becomes an `oci` release
+    watch (see `OciReleaseWatches`)
 
 ## Core Interfaces and Classes
 
@@ -217,6 +220,14 @@ The system is designed to be extensible - new source types can be added by imple
 - `ReleaseScanService` / `InventoryScanService` are shared by the periodic loop and the "scan now"
   endpoints and are serialized with a `SemaphoreSlim`; each scan opens its own scope.
 - The web app uses the Entity Framework repositories; the standalone workers use the in-memory ones.
+- An inventory watch that sets `createReleaseWatches` gets an `oci` release watch per image it observes,
+  created by `InventoryScanService` through `OciReleaseWatches`. Only created, never updated: the created
+  watch is edited and deleted like any other, and an image some watch already tracks (matched on
+  `registry` + `image`, not on the watch's name) is skipped. The standalone inventory worker has no
+  release watch repository, so there the option only logs why it did nothing.
+- `CreateAsync` in every repository mints a `Guid` for a watch that arrives without one (the same
+  `Id == Guid.Empty` check `SaveEventAsync` makes for an event). Callers - a watch form, a scan, a
+  seeded worker - never bring a key, and the key is what every later call addresses the watch by.
 - "Signed in" means one thing: a valid `ReleaseRadar.Session` cookie. Both sign-in modes mint it through
   the session scheme with the same two claims (`radar.sign-in`, `radar.display-name`), so nothing downstream
   asks how the browser got in.

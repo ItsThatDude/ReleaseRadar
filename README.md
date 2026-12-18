@@ -10,6 +10,7 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 - **New**: Monitor Kubernetes clusters for running images (inventory source)
 - **New**: API and UI that show newly detected versions, for both kinds of watch
 - **New**: Sign in for the watch forms, with a local account or an authorization-code provider
+- **New**: Ask an inventory watch to turn every image it observes into an `oci` release watch
 
 ## Core Components
 
@@ -61,6 +62,7 @@ second insert of the same version fail, which the repositories treat as "already
   - View models for the wire (`ReleaseEventView`, `InventoryVersionView`) that join in the watch name
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and order the stored versions
   - `ScanSummary`, the outcome of one scan
+  - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches
   - `SourceRegistration`, which registers every source implementation found in the loaded assemblies
 
 ## Version model
@@ -113,6 +115,35 @@ and the `SourceId` of the watch that observed them.
   - `context`: Kubernetes context to use (optional)
   - `namespace`: Kubernetes namespace to check (default: "default")
   - `includePrerelease`: "true" or "false" to include pre-releases
+  - `createReleaseWatches`: "true" or "false" (see below)
+
+#### Watching the images an inventory watch finds (`createReleaseWatches`)
+
+An inventory watch normally only says what version of an image is running. With
+`createReleaseWatches` set to `true`, every image it observes also becomes an ordinary `oci`
+release watch, so the new-versions feed starts reporting when a new version of that image is
+published anywhere in its registry:
+
+| Observed image | Created watch |
+| --- | --- |
+| `nginx` | `registry: registry-1.docker.io`, `image: library/nginx` |
+| `registry.example.com/radar/agent` | `registry: registry.example.com`, `image: radar/agent` |
+| `registry:5000/redis` | `registry: registry:5000`, `image: redis` |
+
+The created watch inherits `includePrerelease` from the inventory watch and gets no `version` range:
+a range makes the source read every tag as a version, and registries answer with tags that are not
+ones (`latest`), so the watch reports what the registry answers with and can be narrowed from the
+UI afterwards.
+
+The watches are normal watches: they show up in `/configurations` and under
+`GET /api/sources/releases`, and renaming or deleting one is done through the same endpoints. They
+are only created, never updated, and an image another watch already tracks - a hand-written one, or
+one an earlier scan made - is skipped, so repeated scans do not pile up copies. The count lands in
+`ScanSummary.createdWatches`.
+
+This needs somewhere to store the watch. The web app has the Entity Framework repository, so scans
+there create them; the standalone inventory worker keeps only inventory watches in memory, so there
+the option does nothing beyond a line in the log.
 
 ## Version API
 

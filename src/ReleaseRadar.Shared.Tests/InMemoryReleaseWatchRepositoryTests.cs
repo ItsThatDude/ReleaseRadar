@@ -81,6 +81,29 @@ public class InMemoryReleaseWatchRepositoryTests
         Assert.Single(await repository.GetEventsAsync(null, 10, 0, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task CreateAsync_gives_a_watch_that_arrived_without_an_id_its_own()
+    {
+        var repository = new InMemoryReleaseWatchConfigurationRepository([]);
+
+        // A form creates a watch, and the scan of an inventory watch creates one, and neither has a
+        // key to bring. The store hands out the key everything else addresses the watch by, so two
+        // watches created the same way are two watches and not one key claimed twice.
+        var first = await repository.CreateAsync(new ReleaseWatchConfiguration { Name = "nginx", Type = "oci" }, CancellationToken.None);
+        var second = await repository.CreateAsync(new ReleaseWatchConfiguration { Name = "redis", Type = "oci" }, CancellationToken.None);
+
+        Assert.NotEqual(Guid.Empty, first.Id);
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal(new[] { "nginx", "redis" }, (await repository.GetAllAsync(CancellationToken.None)).Select(watch => watch.Name).ToArray());
+
+        // A watch that arrives with an id keeps it, which is how a watch list seeded from the web API
+        // stays addressable by the ids that API gave it.
+        var handedIn = new ReleaseWatchConfiguration { Id = Guid.NewGuid(), Name = "actions-runner", Type = "github" };
+        await repository.CreateAsync(handedIn, CancellationToken.None);
+
+        Assert.Equal(handedIn.Id, (await repository.GetAsync(handedIn.Id, CancellationToken.None))?.Id);
+    }
+
     private static ReleaseWatchConfiguration newWatch()
     {
         return new ReleaseWatchConfiguration

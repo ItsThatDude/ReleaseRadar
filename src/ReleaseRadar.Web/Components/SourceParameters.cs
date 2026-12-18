@@ -1,5 +1,6 @@
 using ReleaseRadar.Core.Sources.Releases;
 using ReleaseRadar.Core.Sources.Inventory;
+using ReleaseRadar.Shared;
 
 namespace ReleaseRadar.Web.Components;
 
@@ -45,6 +46,9 @@ public static class SourceParameters
                 ["kubeconfig"] = "Kubeconfig",
                 ["context"] = "Context",
                 ["includePrerelease"] = "Include Pre-releases",
+                // Every observed image becomes an oci release watch. The name of the parameter is
+                // the scan's own constant, so the form cannot drift away from what it reads.
+                [OciReleaseWatches.CreateParameter] = "Create Release Watches",
             },
             _ => new Dictionary<string, string>(),
         };

@@ -33,6 +33,24 @@ public class WatchEndpointAccessTests
         };
     }
 
+    // The same cluster, asked to turn what it observes into release watches. The image name is what
+    // the fake inventory source answers with, so the watch that gets created is the one for nginx.
+    private static InventoryWatchConfiguration TrackingCluster()
+    {
+        return new InventoryWatchConfiguration
+        {
+            Id = WatchId,
+            Name = "home cluster",
+            Type = "fake",
+            Parameters = new Dictionary<string, string>
+            {
+                ["name"] = "nginx",
+                ["version"] = "1.29.0",
+                ["createReleaseWatches"] = "true",
+            },
+        };
+    }
+
     private static async Task<string> SignedIn(SigninTestApp app)
     {
         return await app.SessionCookieOfSignedInBrowser(AuthFixtures.SignIn, AuthFixtures.RightPassword);
@@ -187,6 +205,31 @@ public class WatchEndpointAccessTests
     }
 
     [Fact]
+    public async Task Two_watches_created_through_the_api_are_two_watches_the_api_can_address()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly());
+
+        var session = await SignedIn(app);
+
+        // Neither create call brings an id, so the store hands out the key every later call uses.
+        var first = await app.PostJson("/api/sources/releases", """{"name":"nginx","type":"fake"}""", cookies: session);
+        var second = await app.PostJson("/api/sources/releases", """{"name":"redis","type":"fake"}""", cookies: session);
+
+        Assert.Equal(StatusCodes.Status201Created, (int)first.StatusCode);
+        Assert.Equal(StatusCodes.Status201Created, (int)second.StatusCode);
+        Assert.NotEqual(SigninTestApp.LocationOf(first), SigninTestApp.LocationOf(second));
+
+        var ids = await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "id");
+
+        Assert.Equal(2, ids.Distinct().Count());
+
+        foreach (var id in ids)
+        {
+            Assert.Equal(StatusCodes.Status200OK, (int)(await app.Get($"/api/sources/releases/{id}")).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task A_signed_in_browser_can_change_a_watch()
     {
         using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [NginxWatch()]);
@@ -300,5 +343,50 @@ public class WatchEndpointAccessTests
         Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(first), "newEntries"));
         Assert.Equal(0, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(second), "newEntries"));
         Assert.Single(await SigninTestApp.ValuesOfAsync(await app.Get("/api/releases"), "version"));
+    }
+
+    [Fact]
+    public async Task An_inventory_scan_creates_a_release_watch_for_the_images_it_observes()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [], [TrackingCluster()]);
+
+        var scan = await app.PostJson("/api/inventory/versions/scan", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)scan.StatusCode);
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(scan), "createdWatches"));
+
+        // The image the cluster runs became an ordinary release watch, of the source that asks a
+        // registry about it, and it is addressed by the id it brought with it.
+        Assert.Equal(new[] { "nginx" }, await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
+        Assert.Equal(new[] { "oci" }, await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "type"));
+
+        var created = (await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "id"))[0];
+
+        Assert.Equal(StatusCodes.Status200OK, (int)(await app.Get($"/api/sources/releases/{created}")).StatusCode);
+
+        // A scan of the same cluster finds the image already watched and piles up nothing.
+        var again = await app.PostJson("/api/inventory/versions/scan", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(0, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(again), "createdWatches"));
+        Assert.Single(await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
+
+        // The watch belongs to the application as much as the ones typed into a form do: a signed in
+        // browser can delete it, and it goes away like any other watch.
+        var deleted = await app.Delete($"/api/sources/releases/{created}", cookies: await SignedIn(app));
+
+        Assert.Equal(StatusCodes.Status200OK, (int)deleted.StatusCode);
+        Assert.Empty(await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
+    }
+
+    [Fact]
+    public async Task An_inventory_watch_that_did_not_ask_leaves_the_release_watches_alone()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [], [HomeCluster()]);
+
+        var scan = await app.PostJson("/api/inventory/versions/scan", "{}", cookies: await SignedIn(app));
+
+        Assert.Equal(1, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(scan), "newEntries"));
+        Assert.Equal(0, SigninTestApp.Number(await SigninTestApp.JsonOfAsync(scan), "createdWatches"));
+        Assert.Empty(await SigninTestApp.ValuesOfAsync(await app.Get("/api/sources/releases"), "name"));
     }
 }

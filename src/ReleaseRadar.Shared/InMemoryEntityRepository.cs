@@ -12,7 +12,7 @@ public abstract class InMemoryEntityRepository<TEntity, TKey> : IRepository<TEnt
         _entities = entities;
     }
 
-    public Task<TEntity> CreateAsync(TEntity entity, CancellationToken stoppingToken)
+    public virtual Task<TEntity> CreateAsync(TEntity entity, CancellationToken stoppingToken)
     {
         _entities.Add(entity);
 

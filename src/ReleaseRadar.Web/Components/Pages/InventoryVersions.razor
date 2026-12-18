@@ -69,7 +69,16 @@ else
     {
         var summary = await ScanService.ScanAllAsync(CancellationToken.None);
 
-        lastScan = $"{summary.NewEntries} new across {summary.Watches} watches";
+        var message = $"{summary.NewEntries} new across {summary.Watches} watches";
+
+        if (summary.CreatedWatches > 0)
+        {
+            // The images this scan observed became release watches, which the release loop then
+            // checks for new versions of.
+            message += $", {summary.CreatedWatches} release watch(es) created";
+        }
+
+        lastScan = message;
 
         await LoadAsync();
     }

@@ -4,7 +4,15 @@ namespace ReleaseRadar.Core.Sources.Releases;
 
 public class OciReleaseSource : HttpReleaseSource
 {
-    public override string Type => "oci";
+    // The type name a watch uses to pick this source, and the parameters it reads. A scan also
+    // builds these watches (see OciReleaseWatches), so the names are stated once, here.
+    public const string TypeName = "oci";
+    public const string RegistryParameter = "registry";
+    public const string ImageParameter = "image";
+    public const string VersionParameter = "version";
+    public const string IncludePrereleaseParameter = "includePrerelease";
+
+    public override string Type => TypeName;
 
     public OciReleaseSource(IHttpClientFactory clientFactory)
         : base(clientFactory) {}
@@ -15,10 +23,10 @@ public class OciReleaseSource : HttpReleaseSource
     {
         var _http = HttpClientFactory.CreateClient(nameof(OciReleaseSource));
 
-        var registry = config.Parameters.GetValueOrDefault("registry", "");
-        var image = config.Parameters.GetValueOrDefault("image", "");
-        var includePrerelease = config.Parameters.GetValueOrDefault("includePrerelease", "");
-        var version = config.Parameters.GetValueOrDefault("version", "");
+        var registry = config.Parameters.GetValueOrDefault(RegistryParameter, "");
+        var image = config.Parameters.GetValueOrDefault(ImageParameter, "");
+        var includePrerelease = config.Parameters.GetValueOrDefault(IncludePrereleaseParameter, "");
+        var version = config.Parameters.GetValueOrDefault(VersionParameter, "");
 
         var url = $"https://{registry}/v2/{image}/tags/list";
 
