@@ -319,7 +319,7 @@ public class WatchEndpointAccessTests
         var nextVersions = await SigninTestApp.ValuesOfAsync(second, "version");
 
         Assert.Equal(2, openedVersions.Count);
-        Assert.Equal(1, nextVersions.Count);
+        Assert.Single(nextVersions);
         Assert.Empty(openedVersions.Intersect(nextVersions));
         Assert.Equal(3, openedVersions.Concat(nextVersions).Distinct().Count());
 
@@ -329,6 +329,69 @@ public class WatchEndpointAccessTests
         Assert.Contains("skip=2", SigninTestApp.LinkOf(first));
         Assert.Contains("rel=\"prev\"", SigninTestApp.LinkOf(second));
         Assert.Contains("skip=0", SigninTestApp.LinkOf(second));
+    }
+
+    [Fact]
+    public async Task A_reader_can_narrow_the_release_feed_to_one_type_or_one_source()
+    {
+        using var app = new SigninTestApp(AuthFixtures.LocalOnly(), [Versioned("9.1.0"), NginxWatch()]);
+
+        await app.PostJson("/api/releases/scan", "{}", cookies: await SignedIn(app));
+
+        // Both seeded watches are of the same type, so naming that type is the whole feed, and naming one no
+        // watch carries leaves nothing behind: an empty feed rather than the whole one, with no page to move
+        // to. A recorded version carries no type of its own, which is why the answer comes from the watches -
+        // and the type comes back on the rows, which is what lets a reader name it in the next filter.
+        var byTypeResponse = await app.Get("/api/releases?type=fake");
+        var byType = await SigninTestApp.JsonOfAsync(byTypeResponse);
+
+        Assert.Equal(2, SigninTestApp.Number(byType, "total"));
+        Assert.Equal(["fake", "fake"], (await SigninTestApp.ValuesOfAsync(byTypeResponse, "sourceType")).ToArray());
+
+        var byNoType = await app.Get("/api/releases?type=github");
+
+        Assert.Empty(await SigninTestApp.RowsOfAsync(byNoType));
+        Assert.Equal(string.Empty, SigninTestApp.LinkOf(byNoType));
+
+        // One source of the two, addressed by the id that watch is addressed by everywhere else, and asked
+        // for as a query rather than as a path since the feed being cut is still a feed of the whole.
+        var bySource = await app.Get($"/api/releases?source={WatchId}");
+
+        Assert.Equal(new[] { "9.4.0" }, (await SigninTestApp.ValuesOfAsync(bySource, "version")).ToArray());
+
+        // The versions nothing answers a source type for - the ones whose watch is not there to carry a type -
+        // are a feed of their own, named by a type that is there and empty, which is what the last option of
+        // the page's source type dropdown asks for. No scan can record this: it is what a watch deleted from
+        // underneath its versions leaves in the table, and the only rows that can ever show no type.
+        await app.ReleaseVersions.SaveEventAsync(
+            Guid.NewGuid(),
+            new Release { Version = "unanswered" },
+            CancellationToken.None);
+
+        var unanswered = await app.Get("/api/releases?type=");
+
+        Assert.Equal(["unanswered"], (await SigninTestApp.ValuesOfAsync(unanswered, "version")).ToArray());
+        Assert.Equal([""], (await SigninTestApp.ValuesOfAsync(unanswered, "sourceType")).ToArray());
+
+        // The filter travels in the Link headers next to the take and the skip, or the page after a filtered
+        // one would be a page of a different feed: the same spelling the address bar carries, so a bookmark,
+        // a curl call and the browser are one page.
+        var filtered = SigninTestApp.LinkOf(await app.Get("/api/releases?type=fake&take=1"));
+
+        Assert.Contains("rel=\"next\"", filtered);
+        Assert.Contains("type=fake", filtered);
+
+        // A feed narrowed by nothing is addressed as though nothing were left out of it, and the pages of a
+        // per-watch feed are that watch's own: the route names the source, so a client following that feed's
+        // <c>next</c> stays inside the versions of the watch the route named.
+        Assert.DoesNotContain("type=", SigninTestApp.LinkOf(await app.Get("/api/releases?take=1")));
+
+        await app.ReleaseVersions.SaveEventAsync(
+            WatchId,
+            new Release { Version = "9.5.0", DetectedAt = DateTimeOffset.UtcNow },
+            CancellationToken.None);
+
+        Assert.Contains($"source={WatchId}", SigninTestApp.LinkOf(await app.Get($"/api/releases/{WatchId}?take=1")));
     }
 
     [Fact]

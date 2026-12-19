@@ -1,10 +1,13 @@
 @page "/releases"
 @rendermode InteractiveServer
 @using ReleaseRadar.ReleaseSources.Worker.Services
+@using ReleaseRadar.Core.Sources.Releases
 @using ReleaseRadar.Shared
 @using ReleaseRadar.Web.Components.Shared
+@using ReleaseRadar.Web.Services
 @inject ReleaseFeedService Feed
 @inject ReleaseScanService ScanService
+@inject IConfigurationService Configuration
 @inject NavigationManager Navigation
 
 <h3>New Versions</h3>
@@ -20,11 +23,47 @@
     }
 </div>
 
+@* The two ways to narrow this feed: one source, or every source of one type. The types offered are the ones
+    this application has a source for, plus any type a configured watch carries besides them; the option at the
+    end is the versions nothing answers a type for, which no named type reaches. *@
+<div class="row g-2 mb-3">
+    <div class="col-md-6">
+        <label class="form-label small text-secondary" for="releases-type-filter">Source type</label>
+        <select class="form-select" id="releases-type-filter" @bind="sourceTypeFilter" @bind:after="ApplyFiltersAsync">
+            <option value="@AllSourceTypes">Every source type</option>
+            @foreach (var type in sourceTypes)
+            {
+                <option value="@type">@type</option>
+            }
+            <option value="@NoSourceType">No source type</option>
+        </select>
+    </div>
+    <div class="col-md-6">
+        <label class="form-label small text-secondary" for="releases-source-filter">Source</label>
+        <select class="form-select" id="releases-source-filter" @bind="sourceFilter" @bind:after="ApplyFiltersAsync">
+            <option value="">Every source</option>
+            @foreach (var watch in watches)
+            {
+                <option value="@watch.Id">@watch.Name</option>
+            }
+        </select>
+    </div>
+</div>
+
 <Pager Current="@listing" Next="GoNextAsync" Previous="GoPreviousAsync" />
 
 @if (listing.Items.Count == 0)
 {
-    <p class="text-secondary">No versions recorded yet. Use <em>Scan now</em> to check every configured watch.</p>
+    <p class="text-secondary">
+        @if (Filter().Narrows)
+        {
+            <text>Nothing in this feed matches the filters on show. Choose <em>every source</em> to see the whole feed again.</text>
+        }
+        else
+        {
+            <text>No versions recorded yet. Use <em>Scan now</em> to check every configured watch.</text>
+        }
+    </p>
 }
 else
 {
@@ -32,7 +71,8 @@ else
         <table class="table table-striped">
             <thead>
                 <tr>
-                    <th>Watch</th>
+                    <th>Source</th>
+                    <th>Type</th>
                     <th>Version</th>
                     <th>Detected</th>
                     <th>Published</th>
@@ -44,6 +84,7 @@ else
                 {
                     <tr>
                         <td>@ev.WatchName</td>
+                        <td class="text-secondary">@SourceTypeName(ev.SourceType)</td>
                         <td><strong>@ev.Version</strong></td>
                         <td>@ev.DetectedAt.ToLocalTime().ToString("dd MMM yyyy HH:mm")</td>
                         <td>@Published(ev.PublishedAt)</td>
@@ -68,16 +109,68 @@ else
     private DateTimeOffset loadedAt = DateTimeOffset.UtcNow;
     private string? lastScan;
 
+    // What the feed is narrowed to, spelled with the two query names this page's own address uses, plus the
+    // sources offered for that. A filter is part of the address of a page - the spelling the Link headers
+    // use - so it comes back out of the address the page was opened with and goes back into it when it
+    // changes: a filtered page, a filtered bookmark and a filtered curl call are one page.
+    // A select cannot offer a value of nothing at all, and `?type=` is exactly that: the source type a feed is
+    // cut by when the versions it keeps are the ones no watch answers a type for. So the two ends of this
+    // dropdown are named here, and <see cref="Filter"/> turns them back into the pair the address spells them
+    // with - "every" adding nothing at all, "no source type" a bare `type=`, which is what a curl call and a
+    // bookmark both carry.
+    private const string AllSourceTypes = "*";
+    private const string NoSourceType = "(none)";
+
+    private string sourceTypeFilter = AllSourceTypes;
+    private string sourceFilter = "";
+    private List<ReleaseWatchConfiguration> watches = [];
+    private List<string> sourceTypes = [];
+
     protected override async Task OnInitializedAsync()
     {
-        await LoadAsync();
-    }
+        sourceTypeFilter = SourceTypeFromQuery(QueryValues.FromQuery(Navigation.Uri, "type"));
+        sourceFilter = QueryValues.FromQuery(Navigation.Uri, "source") ?? string.Empty;
 
-    private async Task LoadAsync()
-    {
+        await LoadSourcesAsync();
+
         await ShowAsync(
             QueryValues.IntFromQuery(Navigation.Uri, "take"),
             QueryValues.IntFromQuery(Navigation.Uri, "skip"));
+    }
+
+    // The sources to offer a filter, and the types worth offering one: the types this application has a source
+    // for - the list `GET /api/sources/releases/types` answers with, which is the whole of what it can handle -
+    // and any type a configured watch carries besides them. A watch whose source is not in this build still
+    // recorded versions under that type, and the Type column shows it, so a reader has to be able to narrow
+    // the feed to it; a version nothing answers a type for is the option after the list.
+    private async Task LoadSourcesAsync()
+    {
+        watches = await Configuration.GetReleaseWatchesAsync(CancellationToken.None);
+
+        var handled = await Configuration.GetReleaseSourceTypesAsync(CancellationToken.None);
+
+        sourceTypes = [.. handled
+            .Union(watches.Select(watch => watch.Type))
+            .Where(type => !string.IsNullOrEmpty(type))
+            .OrderBy(type => type)];
+    }
+
+    // An address that names no source type leaves the dropdown on every source type; one that names a type of
+    // nothing leaves it on no source type. Anything else is the type itself, which is worth offering even when
+    // this application has no source for it, since the Type column is showing it.
+    private static string SourceTypeFromQuery(string? sourceType)
+    {
+        return sourceType is null
+            ? AllSourceTypes
+            : sourceType.Length == 0 ? NoSourceType : sourceType;
+    }
+
+    // "Refresh" re-reads what is on show without moving the reader off the page they were on.
+    private async Task LoadAsync()
+    {
+        await LoadSourcesAsync();
+
+        await ShowAsync(listing.Take, listing.Skip);
     }
 
     private async Task GoNextAsync()
@@ -86,7 +179,7 @@ else
 
         await ShowAsync(listing.Take, skip);
 
-        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip));
+        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip, Filter()));
     }
 
     private async Task GoPreviousAsync()
@@ -95,12 +188,22 @@ else
 
         await ShowAsync(listing.Take, skip);
 
-        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip));
+        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, skip, Filter()));
+    }
+
+    // A filter change asks the feed again and puts the pairs it chose in the location bar. The reader stays
+    // where they were in the feed: the page clamps its own skip into the feed that is left, so narrowing
+    // a long feed to a short one answers the last row of what is left rather than a blank page.
+    private async Task ApplyFiltersAsync()
+    {
+        await ShowAsync(listing.Take, listing.Skip);
+
+        Navigation.NavigateTo(QueryValues.PageUri(Navigation.Uri, listing.Take, listing.Skip, Filter()));
     }
 
     private async Task ShowAsync(int? take, int? skip)
     {
-        listing = await Feed.GetRecentPageAsync(null, take, skip, CancellationToken.None);
+        listing = await Feed.GetRecentPageAsync(Filter(), take, skip, CancellationToken.None);
         loadedAt = DateTimeOffset.UtcNow;
     }
 
@@ -115,14 +218,37 @@ else
         await ShowAsync(listing.Take, listing.Skip);
     }
 
+    // The two selects as the pair the address spells them with: the source by the id that watch is addressed by
+    // everywhere else, and the source type either left out of the question, named, or answered with nothing at
+    // all - the last being this dropdown's "no source type", and the feed that keeps the versions whose watch
+    // is not there to answer one.
+    private FeedFilter Filter()
+    {
+        var sourceType = sourceTypeFilter == AllSourceTypes
+            ? null
+            : sourceTypeFilter == NoSourceType ? string.Empty : sourceTypeFilter;
+
+        return FeedFilter.From(sourceType, sourceFilter);
+    }
+
     // A watch that asks for its dates is reported without any, so this column is empty until the dating pass
     // writes one (see `VersionDatingQueue`) - and stays empty for a registry that publishes no date anywhere a
     // source can read one. Nothing is dressed up as a build date here: the Detected column is when this watch
-    // saw the version, which is the date that column is for.
+    // saw the version, which is the date that column is for. A version nothing has dated is still placed on
+    // the feed - at the moment this watch found it, and moved to its published moment once a date arrives.
     private static string Published(DateTimeOffset? publishedAt)
     {
         return publishedAt is null
             ? "\u2014"
             : publishedAt.Value.ToLocalTime().ToString("dd MMM yyyy");
+    }
+
+    // The same dash for a version no watch answers a source type for - the rows the "No source type" filter
+    // reaches. A type this application has no source for is drawn exactly as the watch spells it: the feed
+    // recorded those versions under that type, so that is what the column shows and what a filter has to name
+    // to reach them.
+    private static string SourceTypeName(string sourceType)
+    {
+        return string.IsNullOrEmpty(sourceType) ? "\u2014" : sourceType;
     }
 }

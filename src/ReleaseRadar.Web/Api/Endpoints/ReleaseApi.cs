@@ -129,11 +129,16 @@ public static class ReleaseApi
         HttpRequest http,
         HttpResponse response,
         int take = 50,
-        int skip = 0)
+        int skip = 0,
+        string? type = null,
+        string? source = null)
     {
-        var page = await feed.GetRecentPageAsync(null, take, skip, CancellationToken.None);
+        var filter = FeedFilter.From(type, source);
+        var page = await feed.GetRecentPageAsync(filter, take, skip, CancellationToken.None);
 
-        PagedResponses.WriteLinkHeaders(response, http, page);
+        // The filter goes in the Link headers with the take and the skip: a client walking a filtered feed
+        // one page after another has to keep the filter, or the second page is a different feed.
+        PagedResponses.WriteLinkHeaders(response, http, page, filter);
 
         return TypedResults.Ok(page);
     }
@@ -143,11 +148,14 @@ public static class ReleaseApi
         HttpRequest http,
         HttpResponse response,
         int take = 50,
-        int skip = 0)
+        int skip = 0,
+        string? type = null,
+        string? source = null)
     {
-        var page = await feed.GetLatestPerWatchPageAsync(take, skip, CancellationToken.None);
+        var filter = FeedFilter.From(type, source);
+        var page = await feed.GetLatestPerWatchPageAsync(filter, take, skip, CancellationToken.None);
 
-        PagedResponses.WriteLinkHeaders(response, http, page);
+        PagedResponses.WriteLinkHeaders(response, http, page, filter);
 
         return TypedResults.Ok(page);
     }
@@ -160,9 +168,13 @@ public static class ReleaseApi
         int take = 50,
         int skip = 0)
     {
-        var page = await feed.GetRecentPageAsync(watchId, take, skip, CancellationToken.None);
+        // The address already names the watch in its path, so that is the filter this feed is cut by - and
+        // the filter goes into the Link headers too, which is what lets the pages this route hands out stay
+        // pages of that one watch rather than of the whole feed.
+        var filter = new FeedFilter(watchId);
+        var page = await feed.GetRecentPageAsync(filter, take, skip, CancellationToken.None);
 
-        PagedResponses.WriteLinkHeaders(response, http, page);
+        PagedResponses.WriteLinkHeaders(response, http, page, filter);
 
         return TypedResults.Ok(page);
     }

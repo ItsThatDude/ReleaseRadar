@@ -31,7 +31,7 @@ Pages:
 | Page | Shows |
 | --- | --- |
 | `/configurations` | All release and inventory watches, with edit/delete actions |
-| `/releases` | Newly detected release versions, newest detection first |
+| `/releases` | New release versions, newest published first, and a filter by source or source type |
 | `/inventory/versions` | Observed inventory versions plus what each image runs right now |
 | `/signin` | The sign-in page: the provider link and the password form |
 | `/openapi/v1.json` | The generated OpenAPI document for all of the routes below |
@@ -78,8 +78,11 @@ second insert of the same version fail, which the repositories treat as "already
   be much older than the detection, since a source may backfill releases published years ago
 - `DetectedAt`: when this ReleaseRadar watch first saw the version, and the only thing that is always known
 
-"New" therefore means **detection order**: every feed and the "new versions" screens sort by
-`DetectedAt`, never by the version string (string sorting puts `v10` before `v2`).
+"New" therefore means **published first**: the release feed and the `/releases` screen sort by `PublishedAt`,
+newest first, with `DetectedAt` breaking a tie - and since `PublishedAt` can be missing, a version nothing has
+dated is placed at the moment the watch saw it, the earliest it can have been published, which is a key rather
+than a stored date. Inventory screens still sort by `DetectedAt`: an observed image has no published date at all.
+Neither ever sorts by the version string (string sorting puts `v10` before `v2`).
 
 Inventory entries are `InventoryVersion` rows: an image `Name`, the `Version` in use, `DetectedAt`
 and the `SourceId` of the watch that observed them.
@@ -152,13 +155,10 @@ than inside them, `25` versions at a time (`VersionDatingQueue.BatchSize`) and a
 needs, until it is empty or a registry says it is full, so `POST /api/releases/scan` answers as soon as the
 versions are known and the dates arrive afterwards, written onto the rows the scan saved. Until one arrives the
 published column of `/releases` shows an em-dash, which is a fact rather than a placeholder: nothing is invented
-for a version a date has not been read for, and `DetectedAt` never moves and the feeds never reorder, since the
-sort every "new versions" screen uses is detection order. Only versions a scan reported are ever queued, so a
-version already recorded when a watch was ticked keeps the date its own scan gave it.
-rather than a placeholder: nothing is invented for a version a date has not been read for, and `DetectedAt` never
-moves and the feeds never reorder, since the sort every "new versions" screen uses is detection order. Only
-versions a scan reported are ever queued, so a version already recorded when a watch was ticked keeps the date
-its own scan gave it.
+for a version a date has not been read for, and `DetectedAt` never moves, so a backfilled date cannot make a
+version new - it moves where the version sits in a feed sorted by published date, and never whether it is reported
+again. Only versions a scan reported are ever queued, so a version already recorded when a watch was ticked keeps
+the date its own scan gave it.
 
 | Who gets a dated watch | Why |
 | --- | --- |
@@ -315,10 +315,21 @@ both scan routes - need a signed-in session; see [Sign-in](#sign-in).
 | `GET` | `/api/sources/releases/{watchId}` | One release watch |
 | `POST` | `/api/releases/scan` | Scan every release watch now, returns a `ScanSummary` |
 | `POST` | `/api/releases/scan/{watchId}` | Scan one release watch |
-| `GET` | `/api/releases?take=10&skip=0` | Recently detected releases, newest detection first |
+| `GET` | `/api/releases[?take=&skip=&type=&source=]` | New releases, newest published first; `type` is a source type, `source` a watch id |
 | `GET` | `/api/releases/latest` | One row per watch: the newest version that watch has seen |
-| `GET` | `/api/releases/{watchId}` | Recently detected releases for one watch |
-| `GET` | `/api/releases/{watchId}/latest` | Newest detected release for one watch |
+| `GET` | `/api/releases/{watchId}[/latest]` | New releases for one watch |
+
+`take` and `skip` cut a page out of one feed, and the answer says which page it is - `{items,take,skip,total,hasMore}`
+- rather than leaving a caller to remember a page size. The two filters belong to the same question: `total` is the
+size of the filtered feed, and `Link` headers name the pages around it with the filter spelled into their query, so
+a filtered page, a filtered bookmark and a filtered `curl` call are one page. A `take` left out or beyond the feed's
+cap answers with that feed's own page size rather than a `400`, and a `skip` past the end of a feed that has shrunk
+lands on the last row still there.
+
+A recorded version carries no source type of its own, so `type=oci` answers which watches are `oci` and keeps the
+versions recorded for those; the rows of `/api/releases` therefore carry a `sourceType` of the watch that recorded
+them. `type=` - a type that is there and empty - is the other question: the versions no watch is left to answer a
+type for, which is what the "No source type" option of the `/releases` dropdown asks for.
 | `GET` | `/api/sources/inventory/types` | Registered inventory source types |
 | `POST` \| `PUT` \| `DELETE` | `/api/sources/inventory[/{watchId}]` | Create / replace / delete an inventory watch |
 | `GET` | `/api/sources/inventory[/{watchId}]` | Every inventory watch, or one |

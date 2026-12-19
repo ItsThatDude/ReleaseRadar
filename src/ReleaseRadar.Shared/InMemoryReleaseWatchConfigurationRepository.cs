@@ -72,30 +72,70 @@ public class InMemoryReleaseWatchConfigurationRepository
         return Task.FromResult(true);
     }
 
-    public Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
+    public async Task<List<Release>> GetEventsAsync(
+        Guid? watchId,
+        string? sourceType,
+        int take,
+        int skip,
+        CancellationToken stoppingToken)
     {
-        var all = watchId.HasValue
-            ? EventsFor(watchId.Value)
-            : _events.Values.SelectMany(x => x).ToList();
+        var events = await EventsForAsync(watchId, sourceType, stoppingToken);
 
-        var query = all.OrderByDescending(e => e.DetectedAt).Skip(Math.Max(skip, 0));
+        var query = events
+            // Newest published first, the moment of detection placing a version nothing has dated and breaking
+            // the tie between two published at the same instant: the order `ReleaseWatchConfigurationRepository`
+            // pages the stored versions by, so both stores cut a page out of the same feed.
+            .OrderByDescending(ev => ev.PublishedAt ?? ev.DetectedAt)
+            .ThenByDescending(ev => ev.DetectedAt)
+            .Skip(Math.Max(skip, 0));
 
+        // A take of 0 asks for every row, which is what the feed answering one row per watch reads before
+        // it does the grouping.
         if (take > 0)
         {
             query = query.Take(take);
         }
 
-        return Task.FromResult(query.ToList());
+        return query.ToList();
     }
 
-    public Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)
+    public async Task<int> CountEventsAsync(Guid? watchId, string? sourceType, CancellationToken stoppingToken)
     {
-        if (watchId.HasValue)
+        return (await EventsForAsync(watchId, sourceType, stoppingToken)).Count;
+    }
+
+    // The versions of one watch, of every watch, of the watches of one source type, or of the versions no watch
+    // answers a type for. A recorded version carries no type of its own, so a type is answered by the watches
+    // carrying it - and a blank type, which is a version no watch is there to carry a type for, by the watches
+    // that are: this is also how the Entity Framework repository answers both, over its own watch configurations.
+    private async Task<List<Release>> EventsForAsync(Guid? watchId, string? sourceType, CancellationToken stoppingToken)
+    {
+        var events = watchId.HasValue
+            ? EventsFor(watchId.Value)
+            : _events.Values.SelectMany(entries => entries).ToList();
+
+        if (sourceType is null)
         {
-            return Task.FromResult(EventsFor(watchId.Value).Count);
+            return events;
         }
 
-        return Task.FromResult(_events.Values.Sum(x => x.Count));
+        var watches = await GetAllAsync(stoppingToken);
+
+        if (sourceType.Length == 0)
+        {
+            // Nothing answers a type for a version whose watch has gone, or was never configured with one.
+            var typed = new HashSet<Guid>(
+                watches.Where(watch => !string.IsNullOrEmpty(watch.Type)).Select(watch => watch.Id));
+
+            return events.Where(ev => !typed.Contains(ev.SourceId)).ToList();
+        }
+
+        var sourceIds = watches
+            .Where(watch => watch.Type == sourceType)
+            .Select(watch => watch.Id)
+            .ToList();
+
+        return events.Where(ev => sourceIds.Contains(ev.SourceId)).ToList();
     }
 
     public Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)
