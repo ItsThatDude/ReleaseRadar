@@ -1,7 +1,9 @@
+using ReleaseRadar.Shared;
+
 namespace ReleaseRadar.Web.Components.Shared;
 
-/// The edit forms are reached with <c>?id=&lt;guid&gt;</c>, so the watch id has to come
-/// back out of the current URL.
+/// The edit forms are reached with <c>?id=&lt;guid&gt;</c>, and the paged feeds with <c>?take=&amp;skip=</c>
+/// and the filter a page was cut by, so what a page was opened with has to come back out of the current URL.
 public static class QueryValues
 {
     public static Guid? IdFromQuery(string rawUri, string key = "id")
@@ -26,9 +28,20 @@ public static class QueryValues
     /// interactive - and only what follows the <c>?</c> is replaced. Spelled the way the paged endpoints spell
     /// the <c>Link</c> headers they hand out, so the address of a page is something to hand to anyone - a
     /// bookmark, a curl call - and not only something a browser gets to while it is on the way there.
-    public static string PageUri(string rawUri, int take, int skip)
+    /// A feed narrowed by a filter is a different feed, so the pairs that filter answers with travel with the
+    /// take and the skip - otherwise the page after a filtered one, and the address someone bookmarks, would
+    /// quietly be the unfiltered feed again. A filter that narrows nothing adds nothing, which is what leaves an
+    /// unfiltered page addressed exactly as it was before filters existed.
+    public static string PageUri(string rawUri, int take, int skip, FeedFilter? filter = null)
     {
-        return $"{rawUri.Split('?').First()}?take={take}&skip={skip}";
+        var pairs = new List<string> { $"take={take}", $"skip={skip}" };
+
+        if (filter is not null && filter.Narrows)
+        {
+            pairs.Add(filter.Query);
+        }
+
+        return $"{rawUri.Split('?').First()}?{string.Join("&", pairs)}";
     }
 
     public static string? FromQuery(string rawUri, string key)

@@ -116,6 +116,12 @@ sealed class SigninTestApp : IDisposable
         browser.BaseAddress = server.BaseAddress;
     }
 
+    /// The store this application records its versions in. Mostly the tests get to the versions by scanning;
+    /// a version whose watch is not there to answer a source type for is a state a scan cannot produce - it
+    /// is what a watch taken out from under its versions leaves behind - so a test that needs one writes it.
+    public InMemoryReleaseWatchConfigurationRepository ReleaseVersions =>
+        server.Services.GetRequiredService<InMemoryReleaseWatchConfigurationRepository>();
+
     public void Dispose()
     {
         server.Dispose();

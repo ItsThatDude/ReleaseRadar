@@ -37,11 +37,15 @@ ReleaseRadar is a system for monitoring and tracking software releases from vari
 ### 4. Shared Layer (`ReleaseRadar.Shared`)
 - **Purpose**: View models and read services used by both the web app and the workers
 - **Functionality**:
-  - View models for the wire (`ReleaseEventView`, `InventoryVersionView`)
+  - View models for the wire (`ReleaseEventView`, `InventoryVersionView`), the first carrying the `SourceType`
+    of the watch that recorded the version, which is what lets the release feed show and be filtered by it
   - `Page` and `Page<T>` (`Page.cs`), one page of a version feed and where it sits in the whole: `Items`,
     `Take`, `Skip`, `Total`, `HasMore` on the wire as `{items,take,skip,total,hasMore}`; `HasPrevious`,
     `NextSkip`, `PreviousSkip` and `Range` are `[JsonIgnore]`, since the places a page can move to travel
     as `Link` headers instead
+  - `FeedFilter` (`FeedFilter.cs`), the one way a page says which feed it is cut from: `WatchId` and `SourceType`,
+    read off the query as `source=` and `type=` and written back as the same pair, so the UI's address and the
+    `Link` headers name the page they are on
   - Feed services (`ReleaseFeedService`, `InventoryVersionFeedService`) that page and shape stored versions
   - `ScanSummary`, the outcome of one scan, including the release watches an inventory scan created and removed
   - `OciReleaseWatches`, which turns the images an inventory watch observes into `oci` release watches linked
@@ -257,10 +261,15 @@ often one queue will ask about the same version before giving up on it.
   - `Task SaveEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Save a detected release
   - `Task<bool> UpdateEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Write the published date a
     dating pass read onto the row the scan saved, and nothing else: `DetectedAt` stays the moment the watch first saw
-    the version, so a backfilled date cannot make it new again or move the feed. Answers `false` for a version the
-    watch no longer records
-  - `Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`: Read stored versions, newest `DetectedAt` first
-  - `Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)`: How big the feed is that a page was cut from, which is what tells a page whether to ask again
+    the version, so a backfilled date cannot make it new again. Answers `false` for a version the watch no
+    longer records
+  - `Task<List<Release>> GetEventsAsync(Guid? watchId, string? sourceType, int take, int skip, CancellationToken stoppingToken)`:
+    Read one feed of stored versions, newest published first: narrowed to one watch, to the watches of one source
+    type, to the versions no watch answers a type for (a blank `sourceType`), to both at once, or to neither. The
+    take and the skip are positions inside that filtered feed, which is why the filter belongs to this question
+    rather than being applied to the rows afterwards
+  - `Task<int> CountEventsAsync(Guid? watchId, string? sourceType, CancellationToken stoppingToken)`: How big the
+    filtered feed is that a page was cut from, which is what tells a page whether to ask again
   - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`: Discard the versions recorded for a watch
 
 ### `IInventoryWatchRepository`
@@ -273,15 +282,22 @@ often one queue will ask about the same version before giving up on it.
   - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`
 
 ### Feed services
-- `ReleaseFeedService`: `GetRecentAsync`, `GetLatestAsync`, `GetLatestPerWatchAsync` (returns `ReleaseEventView`s)
-- `InventoryVersionFeedService`: `GetRecentAsync`, `GetCurrentAsync` (returns `InventoryVersionView`s)
+- `ReleaseFeedService`: `GetRecentAsync`, `GetLatestAsync`, `GetLatestPerWatchAsync` (returns `ReleaseEventView`s),
+  each taking a `FeedFilter` - the one way a page says which feed it is cut from: `WatchId` and `SourceType`, with
+  `Empty`, `WithoutSource` (a source type of nothing at all, the versions no watch answers one for), `From(type,
+  source)` for the two pairs read off a query, `Narrows`, and `Query` for the `type=&source=` spelling an address
+  uses, which is the spelling the `Link` headers and the page's own location bar use
+- `InventoryVersionFeedService`: `GetRecentAsync`, `GetCurrentAsync` (returns `InventoryVersionView`s), unfiltered:
+  an inventory feed is still ordered by `DetectedAt` and has no source type to filter by
 - The paged reads are `GetRecentPageAsync`, `GetLatestPerWatchPageAsync` and `GetCurrentPageAsync`, and they
   answer a `Page<T>`: the `take` and `skip` come back as the ones the feed used, and `Total` is the size of
-  the whole feed
+  the whole feed - the whole feed the filter leaves behind it, which is why the filter is asked of the store
 - A feed that answers one row per watch - `GetLatestPerWatch*`, `GetCurrent*` - reads everything first
   (take `0`) and slices the grouped rows afterwards: handing the skip to the store would skip recorded
   versions rather than the rows that answer has. A store-backed feed counts, then pages
-- Both open their own `IServiceScope`, clamp `take`, and join in the watch name, so EF entities never reach the UI or the API
+- Both open their own `IServiceScope`, clamp `take`, and join in the watch's name and source type from its
+  `SourceId`, so EF entities never reach the UI or the API. A version whose watch row is gone keeps its `SourceId`
+  and answers nothing for the two facts that watch used to carry, which is the only way a row shows no type
 
 ## API and UI
 
@@ -292,19 +308,20 @@ The endpoints are typed-`Results` route groups: `ReleaseApi.AddReleaseApi(api)` 
 
 Release routes: `GET|POST /api/sources/releases`, `GET|PUT|DELETE /api/sources/releases/{watchId}`,
 `GET /api/sources/releases/types`, `POST /api/releases/scan[/{watchId}]`,
-`GET /api/releases[?take=&skip=]`, `GET /api/releases/latest`,
+`GET /api/releases[?take=&skip=&type=&source=]`, `GET /api/releases/latest[?type=&source=]`,
 `GET /api/releases/{watchId}[/latest]`.
 
 Inventory routes mirror those under `/api/sources/inventory` and `/api/inventory/versions`,
 including `GET /api/inventory/versions/current`.
 
-The version feeds are paged: `?take=&skip=` asks for a page, and the answer is a `Page<T>` - `{items,
-take, skip, total, hasMore}` - rather than a bare list, because "the newest 50" is not a page anyone can
-come back from. A `take` left out or beyond the feed's cap is answered with the page size that feed uses,
-never a `400`, and a `skip` past the end of a feed that has shrunk lands on the last row still there.
-`PagedResponses.WriteLinkHeaders` (`Api/Endpoints/PagedResponses.cs`) sends the same two numbers as `Link`
-headers with `rel="next"` and `rel="prev"`, so a client that does not read the body can walk a feed; it is
-called from the handlers, not from a middleware, and only when there is a page to point at.
+The version feeds are paged and the release feed is filtered: `?take=&skip=` asks for a page and `?type=&source=`
+for the feed it is cut from, and the answer is a `Page<T>` - `{items,take,skip,total,hasMore}` - rather than a
+bare list, because "the newest 50" is not a page anyone can come back from. A `take` left out or beyond the feed's
+cap is answered with the page size that feed uses, never a `400`, and a `skip` past the end of a feed that has
+shrunk lands on the last row still there. `PagedResponses.WriteLinkHeaders`
+(`Api/Endpoints/PagedResponses.cs`) sends those numbers as `Link` headers with `rel="next"` and `rel="prev"` -
+and the filter in their query, so a client that does not read the body stays inside a filtered feed as it walks
+it; it is called from the handlers, not from a middleware, and only when there is a page to point at.
 
 Pages: `/configurations` (watches plus edit/delete), the create and edit forms under
 `/configurations/releases` and `/configurations/inventory`, `/releases` and `/inventory/versions`
@@ -321,6 +338,15 @@ call and what the browser shows are the same page. The page is loaded from `Navi
 by the handlers themselves: a same-route `NavigateTo` keeps the Blazor page instance alive, so
 `OnInitializedAsync` does not run again. A "Scan now" keeps the reader where they were rather than
 throwing them back to the first page.
+
+`/releases` also offers two `<select>` filters over the feed, bound by `@bind` + `@bind:after` to the page's
+own fields: one source, by the id that watch is addressed by everywhere else, and one source type. The types
+offered are `GET /api/sources/releases/types` - everything this application can handle - plus any type a
+configured watch carries besides them, since a watch whose source is not in this build still recorded versions
+under that type and the feed's Type column shows it. The last option is "No source type", which the page turns
+into a bare `type=` in the address and `FeedFilter.WithoutSource` in the store: a `<select>` cannot carry a
+value of nothing at all, and a blank type is a filter rather than the absence of one. A filter is part of the
+address of a page, so it survives next/prev, a refresh, and a "Scan now".
 
 A watch form offers one field per parameter `SourceParameterSchema.ForType(type)` answers for, drawn by
 the `ParameterInput` component (`Components/ParameterInput.razor`): a text box, a URL box or a tick
@@ -355,9 +381,19 @@ The system is designed to be extensible - new source types can be added by imple
 
 ## Conventions to keep
 
-- "New" always means `DetectedAt`, the one fact about a stored version that is never missing: `PublishedAt`
-  belongs to the source, can be much older, and can be absent until a dating pass fills it in, so a feed never
-  sorts by it and never invents it (`v10` would sort before `v2`, which is why version strings are never sorted).
+- "New" is reported by `DetectedAt`, the one fact about a stored version that is never missing - it is what
+  `IsNewAsync` decides with, what "Scan now" counts, and what a stand-alone worker's log line names - while the
+  release feed places its rows by `PublishedAt`, newest first, with `DetectedAt` breaking the tie. A version
+  nothing has dated is placed at its `DetectedAt`, the earliest it can have been published, and that key is never
+  stored or shown as a date: `PublishedAt` belongs to the source, can be much older, and can stay absent, so it is
+  never invented (`v10` would sort before `v2`, which is why version strings are never sorted). An inventory feed
+  has no published date to order by and stays on `DetectedAt`.
+- A recorded version carries no source type of its own: the watch that recorded it has one, so `FeedFilter` says
+  both halves of "which feed is this page cut from" (`watchId`, `sourceType`) and the stores answer them before
+  they cut the page - a filter applied after the cut loses rows the page was promised. `ReleaseEventView.SourceType`
+  is the watch's `Type` kept literally, even for a type this build has no source for, and empty only when the watch
+  row is gone. `?type=` - a pair that is there and empty - is the feed of exactly those rows, and is a filter, not
+  the absence of one; `type` and `source` are the query names the address, the `Link` headers and the page share.
 - A `version` range is asked about the tag a source found, never parsed out of it:
   `TagRange.Satisfies(range, tag, includePrerelease)` reads a tag as loosely as the range allows, so a
   registry's `latest` or `1-alpine` - or a repository tagged `latest` - is out of the range rather than an
@@ -501,17 +537,21 @@ sat out and the versions after it are asked about, and a window the `X-RateLimit
 manifest at all; `VersionDatingQueueTests` and `OciQuotaTests` are where the queue's own bounds - one batch per
 ask, a drain that keeps taking batches until a batch answers nothing, no version queued twice, a give-up that leaves
 a later pass free to try again - and every spelling of `Retry-After` and `X-RateLimit-*` are settled;
-`src/ReleaseRadar.Shared.Tests` covers deduplication,
-`DetectedAt` ordering, `SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema`
+`src/ReleaseRadar.Shared.Tests` covers deduplication, the release feed's published-then-detection ordering
+(including where an undated version lands, and that a tie in the published date is broken by detection so paging
+stays stable), `SourceId` attribution, paging, feed shaping, `FeedFilter` - both query spellings and the blank
+type that asks for the versions no watch answers a type for - source registration, `SourceParameterSchema`
 and `OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
 the linked watch of an image that stops being observed are pinned down - including that every registered
 source has a non-empty schema, which is what keeps a source and its form from drifting apart. Paging is
 pinned down in `PageTests` (the wire shape, and which numbers a page keeps to itself) and in the feed tests
 that walk a feed page after page, which is where "no row repeated, none left out", a `skip` past the end
 of a feed that has shrunk, and the total of a grouped feed being its rows rather than the versions behind
-them are settled;
+them are settled - a filtered feed's `Total` settled alongside them, since that total is the filtered store's
+count, not the whole feed's;
 `src/ReleaseRadar.Web.Tests` covers the sign-in layer - `AuthSettings` and `LocalAccounts`
 on their own, and everything else over an in-process host that mounts the same `SignInPipeline` calls
 `Program.cs` makes, the real API route groups and the real sign-in endpoints, with a loopback identity
-provider for the external flow. Nothing in the tests reaches the internet.
+provider for the external flow - and, over those route groups, what `?type=` and `?source=` answer with and
+the filter the `Link` headers of a filtered page carry. Nothing in the tests reaches the internet.
 Run them with `dotnet test ReleaseRadar.slnx`.
