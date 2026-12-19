@@ -94,9 +94,10 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
             query = query.Where(ev => ev.SourceId == watchId);
         }
 
-        // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and
-        // keeps the paging order stable. A take of 0 asks for every row, which is what the feed
-        // answering one row per watch reads before it does the grouping.
+        // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and keeps the paging order
+        // stable. A version the dating pass has not answered for carries no date, which Postgres sorts ahead of
+        // the dated rows of the same instant rather than losing it. A take of 0 asks for every row, which is what
+        // the feed answering one row per watch reads before it does the grouping.
         query = query.OrderByDescending(ev => ev.DetectedAt)
             .ThenByDescending(ev => ev.PublishedAt)
             .Skip(Math.Max(skip, 0));

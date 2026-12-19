@@ -14,22 +14,27 @@ public record UndatedVersion(Guid WatchId, string Version);
 /// after the scan that reported them has already finished. Dating an `oci` version costs at least one manifest
 /// request - one more per multi-platform image, which is the majority for any popular one - so a watch over
 /// a hundred versions would pay a hundred requests per scan, which is how a registry starts answering `429`.
-/// A scan reports its versions at once and puts them here; the drain works through a bounded batch, leaves
-/// what the registry would not answer for to the next pass, and gives up on a version it has asked about
-/// `MaxAttempts` times, which leaves that version carrying the date the scan reported it at.
+/// A scan reports its versions at once and puts them all here; the drain works through bounded batches until
+/// the queue is empty or the registry says it is full, leaves what the registry would not answer for to the
+/// next pass, and gives up on a version it has asked about `MaxAttempts` times, which leaves that version with
+/// no published date at all: nothing invented for it, and no version lost over it.
 public sealed class VersionDatingQueue
 {
-    // One batch per pass. Large enough that a watch's backlog catches up within a pass or two, small enough
-    // that no pass spends most of its requests asking one registry about dates.
+    // One batch per go. Large enough that a watch's backlog catches up within a pass or two, small enough
+    // that no go spends most of its requests asking one registry about dates. The drain takes this repeatedly
+    // within one pass, so the whole queue is worked through - a batch is a bound on what one ask costs, not on
+    // how much of the queue gets asked about.
     public const int BatchSize = 25;
 
     // How often one version may be asked about before it is given up on. A registry that refuses a manifest
     // does not change its mind between scans.
     public const int MaxAttempts = 3;
 
-    // Versions nobody is going to date. A backlog this big is either old or made of watches nobody looks at,
-    // and the oldest are dropped - the same order the drain works in.
-    public const int Capacity = 500;
+    // Versions nobody is going to date. Generous because a dropped version is never queued again: the version
+    // itself is stored, so `IsNewAsync` answers it as known and no later scan offers it a second trip through
+    // this queue. A backlog this big is one wide watch's first scan or a registry that has been refusing for
+    // `MaxAttempts` passes, and the oldest are dropped - the same order the drain works in.
+    public const int Capacity = 5_000;
 
     private readonly object _gate = new();
 
@@ -72,7 +77,8 @@ public sealed class VersionDatingQueue
     }
 
     /// Drops versions the drain has no reason to ask about after all: the watch that found them is gone, or
-    /// no longer asks for dates. They keep whatever date their scan reported them at.
+    /// no longer asks for dates. They keep whatever published date they already carry, which for a watch that
+    /// asked for dates is none.
     public void Forget(IEnumerable<UndatedVersion> versions)
     {
         lock (_gate)
@@ -113,8 +119,8 @@ public sealed class VersionDatingQueue
 
                 if (spent >= MaxAttempts)
                 {
-                    // Asked about as many times as this version gets, and never again: it keeps the date the
-                    // scan that first reported it gave it.
+                    // Asked about as many times as this version gets, and never again: it keeps no published
+                    // date, which is what the scan reported it with.
                     Drop(key);
                     continue;
                 }

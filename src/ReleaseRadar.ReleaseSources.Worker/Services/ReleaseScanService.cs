@@ -17,10 +17,12 @@ public class ReleaseScanService
     // Serialises scans so the periodic loop and a manual scan cannot race each other.
     private readonly SemaphoreSlim _scanLock = new(1, 1);
 
-    // Versions whose published date the scan that found them did not wait for. A scan reports its versions at
-    // the moment it saw them and puts their dates here, which is what keeps a watch over many versions fast to
-    // report and pays the requests a date costs afterwards, a batch at a time (see `VersionDatingQueue` and
-    // `OciReleaseSource.DateVersionsAsync`).
+    // The versions whose published date the scan that found them did not wait for. A watch that asks for its
+    // dates is reported with none - `PublishedAt` null, no date invented for it - and every version it reports
+    // comes here, so the asking happens afterwards, in the background, a batch of requests at a time, writing
+    // each date onto the row the scan saved (see `VersionDatingQueue` and `OciReleaseSource.DateVersionsAsync`).
+    // A watch that says its dates are not wanted never enters this queue: its source answered the moment it saw
+    // the version, and there is nothing owed.
     private readonly VersionDatingQueue _undated = new();
 
     // Whether the queue is being worked through. Scans are serialised and a pass is not, so this is the one
@@ -88,15 +90,13 @@ public class ReleaseScanService
                         await repository.SaveEventAsync(watch.Id, ev, stoppingToken);
                         result.NewEntries++;
 
-                        if (dating && ev.PublishedAt == ev.DetectedAt)
+                        if (dating)
                         {
-                            // The source answers a date it read, and nothing for one it did not, so a version
-                            // carrying the same instant as its published date and its detected one is a version
-                            // this scan reported without dating: either this scan's batch of dates ran out, or
-                            // the read gave up on it. Either way the date is owed to the queue rather than lost
-                            // (see `OciReleaseSource.CheckAsync`). A watch that says its dates are not wanted is
-                            // never queued at all, which is what keeps `dateVersions` off from paying a manifest
-                            // per version forever for a date nobody looks at.
+                            // A watch that asks for its dates is reported without any, so every version this scan
+                            // saved is owed one: the queue is what populates `PublishedAt` afterwards, in the
+                            // background, a batch of requests at a time. A watch that says its dates are not wanted
+                            // never gets here - the source already answered it with the moment of the scan, and
+                            // there is nothing owed (see `VersionDatingQueue` and `OciReleaseSource.CheckAsync`).
                             undated.Add(new UndatedVersion(WatchId: watch.Id, Version: ev.Version));
                         }
                     }
@@ -180,6 +180,10 @@ public class ReleaseScanService
 
             if (answered == 0)
             {
+                // Nothing this batch answered, and nothing it gave up on: a registry that said it is full - or
+                // refused every read it was asked about - with the batch's versions back in the queue by way of
+                // `Requeue`, and the source's own doubling wait deciding how often to ask again. Ending the pass
+                // is what leaves the wait to the queue rather than to a thread.
                 break;
             }
         }
@@ -207,7 +211,7 @@ public class ReleaseScanService
         if (watch is null)
         {
             _undated.Forget(versions);
-            return 0;
+            return versions.Count;
         }
 
         var source = _releaseSources.FirstOrDefault(s => s.Type == watch.Type);
@@ -215,7 +219,7 @@ public class ReleaseScanService
         if (dater is null || !dater.DatesVersions(watch))
         {
             _undated.Forget(versions);
-            return 0;
+            return versions.Count;
         }
 
         var answered = new Dictionary<string, DateTimeOffset?>();
@@ -235,7 +239,7 @@ public class ReleaseScanService
             _logger.LogWarning("Version dating failed: watch {Watch}, type {Type}, {Message}", watch.Name, watch.Type, ex.Message);
         }
 
-        var dated = 0;
+        var settled = 0;
         var waiting = new List<UndatedVersion>();
 
         foreach (var version in versions)
@@ -248,15 +252,19 @@ public class ReleaseScanService
                 continue;
             }
 
-            dated++;
+            settled++;
 
             if (created is null)
             {
                 // Looked, and this image's builder wrote no date anywhere a source can read one: settled, and
-                // not asked about again. The version keeps the instant the scan that found it asked for it.
+                // not asked about again. The version keeps no published date, which is what the scan reported it
+                // with and what a reader is shown - a blank where a build that pinned no clock left a gap.
                 continue;
             }
 
+            // The date arrives after the version was reported, so it is written onto the row the scan saved.
+            // Only `PublishedAt` moves: `DetectedAt` stays the moment the watch first saw the version, which is
+            // what every feed sorts by, so backfilling a date cannot make an old version look new again.
             await repository.UpdateEventAsync(
                 version.WatchId,
                 new Release
@@ -270,7 +278,7 @@ public class ReleaseScanService
 
         _undated.Requeue(waiting);
 
-        return dated;
+        return settled;
     }
 
     // Whether the versions of this watch are worth the requests a published date costs: the source has to be

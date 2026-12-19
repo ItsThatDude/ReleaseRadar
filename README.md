@@ -72,9 +72,11 @@ second insert of the same version fail, which the repositories treat as "already
 
 `ReleaseEvent` was renamed to `Release`, and a version detected by a watch now carries:
 
-- `PublishedAt`: supplied by the source; can be much older than the detection (a source may
-  backfill releases published years ago)
-- `DetectedAt`: when this ReleaseRadar watch first saw the version
+- `PublishedAt`: what the source says, and nullable - a source that asks a registry for published dates reports
+  its versions carrying no date and fills it in afterwards (see `dateVersions`), and a registry that writes no
+  date anywhere readable leaves it empty rather than dressed up as a build date. Where a date is supplied it can
+  be much older than the detection, since a source may backfill releases published years ago
+- `DetectedAt`: when this ReleaseRadar watch first saw the version, and the only thing that is always known
 
 "New" therefore means **detection order**: every feed and the "new versions" screens sort by
 `DetectedAt`, never by the version string (string sorting puts `v10` before `v2`).
@@ -127,9 +129,10 @@ A registry that answers the request outright is still asked exactly once, so not
 that needs no token. A challenge that is not a Bearer one, or a `401` still unanswered after the token was
 fetched, is a registry asking for credentials somebody would have to configure: the source says it could not
 answer, which is what lets the scan log that watch and go on with the others rather than reporting an
-image that runs nothing. The token is fetched for the scan that needs it and never kept - ghcr.io gives no
-expiry, and a scope is per-image, so caching would be wrong for as many watches as it would save a request
-for.
+image that runs nothing. What a repository's token turns out to be - including that it needs none - is
+remembered for the life of the process rather than rediscovered per request, which is what lets the queue of
+dates (see below) travel with the token a tag list was answered with instead of starting the exchange again for
+a pass that reads manifests and blobs and never reads a tag list at all.
 
 #### Dating the tags a watch keeps (`dateVersions`)
 
@@ -142,12 +145,20 @@ writes its `created` into. That is up to three requests per version per image, o
 registry's rate limit starts answering a watch that asks too much.
 
 So a watch created through the form or the API starts with the box unticked, and its versions are reported at
-the moment the scan saw them. Ticked, a scan still does not pay for those requests inside itself: it reports and
-saves every version the range kept - fast, whatever the range keeps - and dates at most 25 of them, handing the
-rest to the scan service's queue of undated versions. That queue drains beside the scans rather than inside them,
-so `POST /api/releases/scan` answers as soon as the versions are known and the dates arrive afterwards, written
-back onto the rows the scan saved. `DetectedAt` never moves and the feeds never reorder, since the sort every
-"new versions" screen uses is detection order.
+the moment the scan saw them - one request, the tag list, whatever the range keeps. Ticked, a scan asks the
+registry for nothing else at all: it reports and saves every version the range kept, with **no published date**,
+and puts all of them in the scan service's queue of undated versions. The queue drains beside the scans rather
+than inside them, `25` versions at a time (`VersionDatingQueue.BatchSize`) and as many batches in a row as it
+needs, until it is empty or a registry says it is full, so `POST /api/releases/scan` answers as soon as the
+versions are known and the dates arrive afterwards, written onto the rows the scan saved. Until one arrives the
+published column of `/releases` shows an em-dash, which is a fact rather than a placeholder: nothing is invented
+for a version a date has not been read for, and `DetectedAt` never moves and the feeds never reorder, since the
+sort every "new versions" screen uses is detection order. Only versions a scan reported are ever queued, so a
+version already recorded when a watch was ticked keeps the date its own scan gave it.
+rather than a placeholder: nothing is invented for a version a date has not been read for, and `DetectedAt` never
+moves and the feeds never reorder, since the sort every "new versions" screen uses is detection order. Only
+versions a scan reported are ever queued, so a version already recorded when a watch was ticked keeps the date
+its own scan gave it.
 
 | Who gets a dated watch | Why |
 | --- | --- |
@@ -177,9 +188,12 @@ A registry that says it has had enough is believed, and the queue is what spends
 
 A date once read is kept for as long as the process lives, against that image's repository and the
 `Docker-Content-Digest` the answer came with, because a digest names content that cannot change underneath it.
-The next scan of that version therefore pays its manifest request alone rather than the platform and the blob
-below it, and a version this registry gives no date for is remembered that way too - which is what stops a watch
-over a hundred versions whose builders wrote no annotation from re-paying the deep tree every interval forever.
+That matters more now a version can be asked about more than once: a queued version whose read was refused goes
+back for another attempt, and a watch's backlog is worked through over several passes. The version's own manifest
+is still asked for every time - a tag is a mutable name, and the digest the registry answered with is what a
+remembered date is true of - while everything below it is read once, and a version this registry gives no date
+for is remembered that way too, which is what stops a watch over a hundred versions whose builders wrote no
+annotation from re-paying the deep tree every pass forever.
 
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http` (implemented by subclasses)
@@ -213,7 +227,9 @@ published anywhere in its registry:
 | `registry.example.com/radar/agent` | `registry: registry.example.com`, `image: radar/agent` |
 | `registry:5000/redis` | `registry: registry:5000`, `image: redis` |
 
-The created watch inherits `includePrerelease` from the inventory watch and gets no `version` range: nobody
+The created watch inherits `includePrerelease` from the inventory watch, gets `dateVersions` written down
+explicitly either way - it is a watch made to answer when a version was published, and an absent key would be a
+question about it rather than an answer - and gets no `version` range: nobody
 writing an inventory watch knows which versions of that image they care about, so the watch reports what the
 registry answers with and can be narrowed from the UI afterwards. A range someone types in later reads the
 versions among those tags, and a name like `latest` is out of it rather than an error.

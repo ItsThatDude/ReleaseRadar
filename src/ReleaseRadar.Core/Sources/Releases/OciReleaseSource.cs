@@ -16,11 +16,12 @@ public class OciReleaseSource : HttpReleaseSource, IVersionDater
 
     public override string Type => TypeName;
 
-    // A date once read is a date worth keeping: a digest names content that cannot change underneath it, and a
-    // stored version is never rewritten, so the instant one version of one image was built is asked of a
-    // registry once for this process rather than once per scan of every version a watch's range keeps. A version
-    // the registry gives no date for is remembered as such, which is what stops a registry that will never answer
-    // from costing its whole version count of extra requests on every interval. Keyed on the repository and the
+    // A date once read is a date worth keeping: a digest names content that cannot change underneath it, and
+    // dating a version is something a queue asks of this source more than once - a version a scan reported past
+    // its batch, or one a refused read put back in the queue - so the instant one version of one image was built
+    // is asked of a registry once for this process rather than once per ask. A version the registry gives no
+    // date for is remembered as such, as a `null`, which is what stops a registry that will never answer from
+    // costing its whole version count of extra requests on every interval. Keyed on the repository and the
     // digest rather than on the tag, because a tag is a mutable name: two tags of the same content are dated
     // once, and a tag re-pushed with new content is not answered with the old date.
     private readonly ConcurrentDictionary<string, DateTimeOffset?> dated = new();
@@ -68,10 +69,10 @@ public class OciReleaseSource : HttpReleaseSource, IVersionDater
         var repository = $"https://{parameters.Registry}/v2/{parameters.Image}";
 
         // The token ghcr.io and Docker Hub want before they will answer anything about an image is fetched once
-        // for the scan, and carried on every request made after it - the manifests and the blobs included, since
-        // the `pull` scope a tag list is answered with already covers reading that image's manifests and pulling
-        // its config, so no further exchange is started for any of them.
-        var (tags, bearer) = await TagsAsync(_http, repository, token);
+        // for the scan and remembered against the repository, so the queue of dates - which asks about manifests
+        // and blobs without reading a tag list again - travels with that same token rather than starting the
+        // exchange again (see `TagsAsync`).
+        var (tags, _) = await TagsAsync(_http, repository, token);
 
         var linq = tags.AsQueryable();
 
@@ -85,43 +86,27 @@ public class OciReleaseSource : HttpReleaseSource, IVersionDater
             linq = linq.Where(v => TagRange.Satisfies(semver, v, parameters.IncludePrerelease));
         }
 
-        // The tag list answers with names alone, and never with when the image behind a name was built, so every
-        // version the watch keeps is asked of the registry as a manifest, and the date that manifest - or one of
-        // the things it is made of, or the config one of those is about - carries is the date the release is
-        // published at. The tags the range threw away are never asked about.
-        //
-        // That is a request per version the range kept on a scan that runs on its interval, which is what carries
-        // a watch over many versions into a registry's rate limit, so two things bound it. A watch that says
-        // `dateVersions` is off asks nothing below the tag list at all: it is there to say what is new, and
-        // a version it reports is published at the moment the scan saw it. And a watch that does ask for its
-        // dates is answered `VersionDatingQueue.BatchSize` of them per scan - the rest are queued by
-        // `ReleaseScanService` and dated after the scan has reported every version, which is what keeps a
-        // hundred-version watch's first scan short instead of paying a hundred requests before it says
-        // anything (see `DateVersionsAsync`).
-        var askedAt = DateTimeOffset.UtcNow;
-        var dating = parameters.DateVersions ? VersionDatingQueue.BatchSize : 0;
+        // The tag list answers with names alone, and never with when the image behind a name was built, and
+        // asking that is a request of its own per version - up to three for a multi-platform image that annotates
+        // nothing - on a scan that runs on its interval, which is what carries a watch over many versions into a
+        // registry's rate limit. So this pass asks nothing below the tag list, whatever the watch asks for: what
+        // happens to a version's published date is the watch's own business. A watch that says `dateVersions` is
+        // off is published at the moment this scan saw it, since nobody is going to ask a registry otherwise. A
+        // watch that asks for its dates is reported with none at all - `null`, not a stand-in - and the queue
+        // `ReleaseScanService` works through afterwards is what populates it, which is how a hundred-version
+        // watch's first scan says what is new immediately without holding that scan, or a "scan now" request,
+        // open for a request per version (see `DateVersionsAsync` and `VersionDatingQueue`). The tags the range
+        // threw away are never asked about.
+        var publishedAt = parameters.DateVersions ? null : (DateTimeOffset?)DateTimeOffset.UtcNow;
 
         var releases = new List<Release>();
 
         foreach (var tag in linq)
         {
-            var dated = Unanswered;
-
-            if (dating > 0 && await QuotaOpenAsync(token))
-            {
-                dating--;
-                dated = await PublishedAtAsync(_http, repository, tag, bearer, token);
-            }
-
             releases.Add(new Release
             {
                 Version = tag,
-                // A registry that writes no created date anywhere a source can read one, or refuses the read,
-                // leaves the version published at the moment this scan asked for it: what every oci release
-                // carried before. A version this scan did not ask about is published at that moment too, and the
-                // queue the scan service works through afterwards is what replaces it with the date, which is
-                // how the versions beyond this scan's batch get their dates without holding that scan open.
-                PublishedAt = dated.Created ?? askedAt,
+                PublishedAt = publishedAt,
                 Url = $"{repository}/manifests/{tag}",
             });
         }
@@ -132,7 +117,8 @@ public class OciReleaseSource : HttpReleaseSource, IVersionDater
     // Whether the versions of this watch are worth the requests a published date costs, and so whether the
     // queue has anything to work through for it. A watch that carries no `dateVersions` key at all - one made
     // before this setting existed - dates its versions as it always did; a watch that says the key is `false`
-    // asks its registry once, for the tag list, and nothing else.
+    // asks its registry once, for the tag list, and reports every version published at the moment it saw it,
+    // which is what the queue would otherwise be paying for on a watch nobody looks dates on.
     public bool DatesVersions(ReleaseWatchConfiguration watch)
     {
         return OciReleaseParameters.ReadFrom(watch.Parameters).DateVersions;
