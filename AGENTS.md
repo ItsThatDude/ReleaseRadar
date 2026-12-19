@@ -103,6 +103,9 @@ cannot drift between the two. `HttpReleaseSource` is abstract - no `http` watch 
   - `image`: Image name (e.g., "library/nginx")
   - `version`: Version range to filter (e.g., "*.*")
   - `includePrerelease`: "true" or "false" to include pre-releases
+  - `dateVersions`: "true" or "false" to have the registry say when each version was published - requests of
+    their own per version, so the box is left off a new watch, and ticking it changes when those requests are made
+    rather than whether a scan pays them (see below)
 
 An `oci` watch carries no registry credentials, and `ghcr.io` and Docker Hub will not answer the tag list of
 an image anyone may pull until that request carries a token. They say so with a `401` and a
@@ -114,8 +117,9 @@ either spelling a registry uses, `token` or `access_token`. No token is kept bet
 answers the first request is still asked once, and a challenge that is not a Bearer one - or a `401` still
 unanswered after the token was fetched - is left to throw, naming the status the registry gave.
 
-A tag list answers with names alone, and never with when the image behind a name was built, so every version the
-watch's range kept is asked of the registry once more as a manifest (`GET /v2/<image>/manifests/<tag>`, asked
+A tag list answers with names alone, and never with when the image behind a name was built. Reading that back is
+what a dated watch wants, and it is never the work of the scan that reported the version: the dating pass asks
+every version the queue holds of the registry once more as a manifest (`GET /v2/<image>/manifests/<tag>`, asked
 with the media types a manifest comes in, since a registry picks which manifest to hand out of that header and
 `*/*` picks none) and `OciManifest` reads `org.opencontainers.image.created` out of its `annotations` for
 `Release.PublishedAt`. Writing that annotation is a builder's choice rather than something a registry adds, and
@@ -123,16 +127,40 @@ most write nothing at all; and a multi-platform image - the majority for any pop
 index of platforms, which says nothing about when its platforms were built. So an answer carrying no date sends
 the search one level down, into one of the platforms the index names by digest: its own annotations first, and if
 not there its config blob (`GET /v2/<image>/blobs/<digest>`), where almost every build writes its `created`. One
-level and one platform, because each of these is a request of its own for every version every watch asks about on
-every interval. `OciCreated` reads the date from either place and answers nothing for a value that is not an
+level and one platform, because each of these is a request of its own for every version a pass gets to ask about.
+`OciCreated` reads the date from either place and answers nothing for a value that is not an
 instant, or for the epoch a build pinned for reproducibility writes instead of the clock it ran at
 (`0001-01-01T00:00:00Z`). The manifest, the platform's manifest and the blob all travel with the token the tag
 exchange fetched, which covers them: the `pull` scope a tag list is answered with already includes reading that
-image's manifests and pulling its config, so no token is fetched again. A date is read once per content rather than
+image's manifests and pulling its config, so no token is fetched again - and that token is carried rather than
+restarted, since what a repository's tag list turned out to want, including wanting nothing, is remembered for
+the life of the process, which is what lets a pass that reads only manifests and blobs travel with it. A date is
+read once per content rather than
 once per scan: `OciReleaseSource` keeps a `(repository, Docker-Content-Digest) -> created` cache, keyed on a digest
-because a digest names content that cannot change underneath it, which leaves the deeper reads free on the scans
-that follow - while the version's own manifest is still asked for, since a tag is a mutable name, answers with
-the digest of whatever is under it now, and a re-pushed tag is therefore dated again.
+because a digest names content that cannot change underneath it, and remembers a version the registry gives no date
+for against the same key - a `null` there, which is what leaves a version the queue asks about again a single manifest
+request rather than the whole tree below it. A refusal is not remembered, since it says nothing about the content.
+
+Whether a watch asks for any of that is its own setting: `dateVersions` (`OciReleaseParameters.DateVersionsKey`), a
+`Boolean` parameter whose form field starts unticked. Off, the scan asks a tag list and nothing else and its
+versions carry the moment the scan saw them as an answered date, which is what keeps them out of the queue below;
+on, the scan asks exactly the same one request and its versions carry no date at all. A watch carrying no such
+key at all is dated, because
+`ParameterText.IsEnabled(parameters, key, whenUnset: true)` answers that key's absence as on - which is what keeps a
+watch written before the setting existed, and lets `OciReleaseWatches` write the key explicitly onto the watches an
+inventory scan makes.
+
+Dating never happens inside the pass that reports a version, at all: a scan of a dated watch asks for no date,
+reports the versions its tag list named carrying none, and every one of them goes into the queue `ReleaseScanService`
+owns, which drains it after the scan has reported and saved - `VersionDatingQueue.BatchSize` versions per ask,
+repeating that inside one pass until the queue is empty or a batch answers nothing. `DateUndatedVersionsAsync`
+runs detached
+from the scan, one pass at a time (`_dating`), in scopes of its own, re-reading each queued watch from the store so a
+watch edited or deleted since it queued is `Forget`ten rather than asked about, grouping its versions by the watch
+and image they came from, and writing each date back with `IReleaseWatchRepository.UpdateEventAsync`, which moves
+`PublishedAt` and nothing else. `IVersionDater.DateVersionsAsync` answers a version it did not get an answer for by
+leaving it out of its dictionary, which is what a `Requeue` (attempts spent) turns on; `MaxAttempts` bounds how
+often one queue will ask about the same version before giving up on it.
 
 ### HTTP Release Source (`HttpReleaseSource`)
 - **Type**: `http`
@@ -162,6 +190,17 @@ the digest of whatever is under it now, and a re-pushed tag is therefore dated a
 - **Methods**:
   - `string Type`: Unique identifier for the source type
   - `Task<IReadOnlyList<Release>> CheckAsync(ReleaseWatchConfiguration config, CancellationToken token)`: Check for new releases
+
+### `IVersionDater`
+- **Purpose**: The half of a release source that a queued version asks of it, rather than the scan that found it
+  (`OciReleaseSource` is the one implementation; a source that does not implement it is never asked, and the versions
+  of its watches are never queued)
+- **Methods**:
+  - `bool DatesVersions(ReleaseWatchConfiguration config)`: Whether this watch asks for dates at all, read from
+    its own parameters every time, so the queue answers an edit the moment the next pass runs
+  - `Task<Dictionary<string, DateTimeOffset?>> DateVersionsAsync(ReleaseWatchConfiguration config, IReadOnlyList<string> versions, CancellationToken token)`: The date of each named version. A version absent from the answer was not
+    answered for and goes back to the queue; a `null` value is a registry that publishes no date for it, which settles
+    it without writing anything
 
 ### `IInventorySource`
 - **Purpose**: Interface for inventory monitoring sources
@@ -197,7 +236,8 @@ the digest of whatever is under it now, and a re-pushed tag is therefore dated a
 - **Purpose**: Represents a detected release version
 - **Properties**:
   - `Version`: Version string
-  - `PublishedAt`: Date/time the release was published (supplied by the source)
+  - `PublishedAt`: Date/time the release was published, and nullable: what the source says where it has an
+    answer, and nothing at all for the versions of a watch whose dates are still owed to the queue
   - `DetectedAt`: When this watch first detected the version
   - `Url`: URL to the release details
   - `SourceId`: ID of the watch configuration that detected this release
@@ -215,6 +255,10 @@ the digest of whatever is under it now, and a re-pushed tag is therefore dated a
   - `Task<List<ReleaseWatchConfiguration>> GetAllAsync(CancellationToken stoppingToken)`: Get all release watch configurations
   - `Task<bool> IsNewAsync(Guid id, string version, CancellationToken stoppingToken)`: Check if a version is new for that watch
   - `Task SaveEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Save a detected release
+  - `Task<bool> UpdateEventAsync(Guid id, Release ev, CancellationToken stoppingToken)`: Write the published date a
+    dating pass read onto the row the scan saved, and nothing else: `DetectedAt` stays the moment the watch first saw
+    the version, so a backfilled date cannot make it new again or move the feed. Answers `false` for a version the
+    watch no longer records
   - `Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)`: Read stored versions, newest `DetectedAt` first
   - `Task<int> CountEventsAsync(Guid? watchId, CancellationToken stoppingToken)`: How big the feed is that a page was cut from, which is what tells a page whether to ask again
   - `Task DeleteEventsAsync(Guid watchId, CancellationToken stoppingToken)`: Discard the versions recorded for a watch
@@ -311,8 +355,9 @@ The system is designed to be extensible - new source types can be added by imple
 
 ## Conventions to keep
 
-- "New" always means `DetectedAt`. `PublishedAt` belongs to the source and can be much older,
-  and version strings are never sorted (`v10` would sort before `v2`).
+- "New" always means `DetectedAt`, the one fact about a stored version that is never missing: `PublishedAt`
+  belongs to the source, can be much older, and can be absent until a dating pass fills it in, so a feed never
+  sorts by it and never invents it (`v10` would sort before `v2`, which is why version strings are never sorted).
 - A `version` range is asked about the tag a source found, never parsed out of it:
   `TagRange.Satisfies(range, tag, includePrerelease)` reads a tag as loosely as the range allows, so a
   registry's `latest` or `1-alpine` - or a repository tagged `latest` - is out of the range rather than an
@@ -320,7 +365,10 @@ The system is designed to be extensible - new source types can be added by imple
 - EF entities are never returned from a controller or page: use the view models.
 - Deleting a watch deletes the versions recorded for it.
 - `ReleaseScanService` / `InventoryScanService` are shared by the periodic loop and the "scan now"
-  endpoints and are serialized with a `SemaphoreSlim`; each scan opens its own scope.
+  endpoints and are serialized with a `SemaphoreSlim`; each scan opens its own scope. `ReleaseScanService` also
+  owns the `VersionDatingQueue` of versions whose dates its scans did not wait for, and drains it after the scan
+  rather than inside it - in scopes of its own, one pass at a time - which is why the queue lives with the stored
+  versions instead of inside a source: a source holds no repository, and the EF one is scoped to a scan.
 - The web app uses the Entity Framework repositories; the standalone workers use the in-memory ones.
 - An inventory watch that sets `createReleaseWatches` gets an `oci` release watch per image it observes,
   created by `InventoryScanService` through `OciReleaseWatches`. They are created, never updated: the created
@@ -352,7 +400,11 @@ The system is designed to be extensible - new source types can be added by imple
   `Every_source_this_application_can_register_declares_its_parameters` fails if a registered type has none.
 - A flag stays the text `"true"` / `"false"` in a watch's parameters, which is a `bool` only inside a
   parameter class: read it with `ParameterText.IsEnabled` and write it with `ParameterText.Of`. The wire shape
-  of `Parameters` is a `Dictionary<string, string>` and is not changed by this.
+  of `Parameters` is a `Dictionary<string, string>` and is not changed by this. What a key left out of that
+  dictionary means is a third thing, and says so itself: `dateVersions` is a form field whose `Default` is
+  `"false"` and a key a scan reads as on while it is absent, since a watch written before the setting existed
+  - and a watch an inventory scan made, which writes it explicitly either way - must not have its dating
+  switched off under it.
 - A parameter naming several values stays one string for the same reason: the value is one delimited string
   on the wire and a list only inside the parameter class, split and joined by `ParameterValues` (`Kubernetes
   InventoryParameters.Namespaces` reads `namespace` this way, dropping the empty entries a typed list leaves
@@ -375,19 +427,42 @@ The system is designed to be extensible - new source types can be added by imple
   scan created that removes it and the versions recorded for it. The manifest of a version the range kept, and
   everything the search follows it into - a platform's manifest, a config blob - are the requests of a scan
   allowed to fail without saying so, since there the version is already known and only a published date is at
-  stake: a registry that refuses a read, or writes no date anywhere down that tree, leaves the version published
-  at the moment the scan asked for it, and no version is lost over it.
+  stake: a registry that refuses a read, or writes no date anywhere down that tree, leaves the version with
+  no date - the version itself was already reported and stored by the tag list, which is the request a scan of a
+  dated watch makes and the only one that is never allowed to fail quietly, and no version is lost over it.
 - A date read off a registry is a fact about content, not about a name, and `OciReleaseSource` keeps it against
-  the repository and the `Docker-Content-Digest` the answer came with for as long as the process lives, which is
-  what leaves the reads below a version's manifest free on every scan after the first: without it, dating a
-  version would cost two requests per version per scan forever - a 100-version watch paying 300 requests every 5
-  minutes, which is how a registry's rate limit starts answering a watch that asks too much - and it buys nothing
-  anyway, since only a version the store has never seen is ever saved, and a stored release keeps the `PublishedAt`
-  it was saved with. A digest is what a remembered date is true of precisely because it cannot change underneath
-  it, which is why the version's own manifest is still re-asked every scan: a tag is a mutable name, answers with
-  the digest of whatever is under it now, and a re-pushed tag is dated again. A refusal is not remembered, as it
-  says nothing about the content, and `OciCreated` answers nothing for a value that is not an instant or is the
-  epoch a build pinned for reproducibility writes instead of its clock (`0001-01-01T00:00:00Z`).
+  the repository and the `Docker-Content-Digest` the answer came with for as long as the process lives, keyed
+  on a digest because a digest cannot change underneath it. Remembering is what leaves the reads below a
+  version's manifest free on every ask after the first, and it is not an optimisation that buys nothing: dating
+  is asked for out of a queue now, so the same version can be asked about more than once - one a refused read
+  requeued, or one of a watch's backlog a pass did not reach - and each ask would otherwise pay the whole tree
+  again. The version's own manifest is still asked for every time, since a tag is a mutable name and the digest
+  the registry answered with is what a remembered date is true of. A version the registry gives no date for is
+  remembered the same way, as a `null`, which is what stops a watch over a hundred versions whose builders wrote
+  no annotation from re-paying the tree every pass; a refusal is not remembered, as it says nothing about the
+  content, and `OciCreated` answers nothing for a value that is not an instant or is the epoch a build pinned
+  for reproducibility writes instead of its clock (`0001-01-01T00:00:00Z`). A version whose stored row already
+  carries a date a dating pass reads is not rewritten, and one a pass gives up on after `MaxAttempts` keeps
+  whatever it had, which for a dated watch is no date at all.
+- Dating a version is opt-in per watch (`dateVersions`) and bounded per ask (`BatchSize` versions of the queue
+  per ask, with one pass free to take as many asks as it needs, `Capacity` in the queue), because the requests a
+  date costs are the requests a registry's rate limit is answered to: a watch over 100 versions pays one manifest
+  per version - three for a multi-platform image that annotates nothing - instead of the one request a scan would
+  otherwise pay whatever that says, and that backlog is spent in the background rather than holding a scan, and a
+  "scan now" request, open for a hundred versions. A queue that never drains is bounded by `MaxAttempts`; one that
+  outgrows `Capacity` loses its oldest entries, which are the versions nobody complained about longest, and they
+  are not put back by a later scan, which already knows those versions exist.
+- A registry's own account of its budget is read rather than guessed at: `OciRetryAfter` answers a `Retry-After`
+  written as seconds or as an instant - a past instant read as no wait at all - and `OciRateLimit` reads
+  `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` to say whether a window is spent and when
+  it opens. Quota state belongs to the source and not to a watch, since a registry rate-limits the process:
+  `NoteQuota` records it on the one `OciReleaseSource` `SourceRegistration` registered, and `QuotaOpenAsync` ends
+  an ask while it is open. A wait no longer than `OciRetryAfter.Patient` is sat out inside a pass; anything
+  longer is spent by the queue, which holds the versions where they came from and asks nothing further until a
+  later pass - a dating pass never sleeps for a registry's hour, and never answers a version with the instant it
+  happened to give up. A `429` on a tag list still throws, as every unreadable source does: an empty
+  tag list would read as "this image publishes nothing" and, for a watch an inventory scan made, remove it and
+  the versions recorded for it.
 - `SourceParameterSchema.ForType` answers nothing for a type it cannot find a declaration for, and
   `MissingRequired` leaves unknown keys alone: a source is free to read a parameter the web app knows
   nothing about, so a watch of a `fake` or `test` type still saves.
@@ -412,15 +487,21 @@ The system is designed to be extensible - new source types can be added by imple
 `src/ReleaseRadar.Core.Tests` covers the source implementations, the version model and what the parameter
 classes declare and read back - the `oci` token exchange and the reads that follow it over a
 `RegistryHttpClientFactory` that answers the way a registry needing one does, which is where challenging a tag
-list, fetching the token the challenge names, retrying with it, using a manifest's created annotation for
-`PublishedAt`, going down from an index that annotates nothing to one platform's manifest and that manifest's
-config blob, keeping the date against the digest rather than re-asking for it on the next scan or answering it
-again for a tag whose content was rebuilt, falling back to the scan date when no date down that tree is one that
-reads, or when a read refuses, and never asking about a tag the version range threw away are pinned down without
-a network - the fake answers a blob with the media type a blob comes in rather than one a JSON reader would
-accept, and records the `Accept` header each request named, which is where "the manifest media types are spelled
-out, a tag list names nothing, and a config blob is read as text" is settled; `src/ReleaseRadar.Shared.Tests`
-covers deduplication,
+list, fetching the token the challenge names, retrying with it, and never asking about a tag the version range
+threw away are pinned down; where the dates are settled is the same fake asked of `ScanThenDate`, which scans a
+watch and then answers the dates its scan owed - a manifest's created annotation, going down from an index that
+annotates nothing to one platform's manifest and that manifest's config blob, keeping the date against the digest
+rather than paying that tree again the next time the same content is asked about, and a refusal or a tree with no
+readable date in it answering a version with nothing rather than with the moment this process looked. The two halves
+are pinned apart: a scan of a dated watch reports its versions carrying no date and asks nothing but the tag list,
+while a watch whose box is off answers its versions with the scan's own instant and still asks only the tag list,
+and a queue the size of a wide watch is worked through by `DateVersionsAsync` without a second tag list or token
+exchange, a `429` naming an hour leaves its versions undated and asks one manifest, a `Retry-After` of a second is
+sat out and the versions after it are asked about, and a window the `X-RateLimit-*` headers say is spent asks no
+manifest at all; `VersionDatingQueueTests` and `OciQuotaTests` are where the queue's own bounds - one batch per
+ask, a drain that keeps taking batches until a batch answers nothing, no version queued twice, a give-up that leaves
+a later pass free to try again - and every spelling of `Retry-After` and `X-RateLimit-*` are settled;
+`src/ReleaseRadar.Shared.Tests` covers deduplication,
 `DetectedAt` ordering, `SourceId` attribution, paging, feed shaping, source registration, `SourceParameterSchema`
 and `OciReleaseWatches` - the latter is where creating a watch for an observed image, linking it, and removing
 the linked watch of an image that stops being observed are pinned down - including that every registered

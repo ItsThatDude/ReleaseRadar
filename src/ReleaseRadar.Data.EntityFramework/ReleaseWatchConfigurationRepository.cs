@@ -66,6 +66,25 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
         }
     }
 
+    public async Task<bool> UpdateEventAsync(Guid watchId, Release ev, CancellationToken stoppingToken)
+    {
+        var stored = await DbContext.Releases
+            .FirstOrDefaultAsync(stored => stored.SourceId == watchId && stored.Version == ev.Version, stoppingToken);
+
+        if (stored is null)
+        {
+            // The version is no longer recorded: the watch was deleted with the versions recorded for it,
+            // which is what tells a queued version it has nobody left to date it for (see `VersionDatingQueue`).
+            return false;
+        }
+
+        stored.PublishedAt = ev.PublishedAt;
+
+        await DbContext.SaveChangesAsync(stoppingToken);
+
+        return true;
+    }
+
     public async Task<List<Release>> GetEventsAsync(Guid? watchId, int take, int skip, CancellationToken stoppingToken)
     {
         var query = DbContext.Releases.AsQueryable();
@@ -75,9 +94,10 @@ public class ReleaseWatchConfigurationRepository : EfCoreRepositoryBase<ReleaseW
             query = query.Where(ev => ev.SourceId == watchId);
         }
 
-        // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and
-        // keeps the paging order stable. A take of 0 asks for every row, which is what the feed
-        // answering one row per watch reads before it does the grouping.
+        // DetectedAt is what "new" means here; PublishedAt breaks ties within one scan and keeps the paging order
+        // stable. A version the dating pass has not answered for carries no date, which Postgres sorts ahead of
+        // the dated rows of the same instant rather than losing it. A take of 0 asks for every row, which is what
+        // the feed answering one row per watch reads before it does the grouping.
         query = query.OrderByDescending(ev => ev.DetectedAt)
             .ThenByDescending(ev => ev.PublishedAt)
             .Skip(Math.Max(skip, 0));

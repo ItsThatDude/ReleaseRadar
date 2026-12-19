@@ -10,5 +10,5 @@ public record ReleaseEventView(
     string WatchName,
     string Version,
     string? Url,
-    DateTimeOffset PublishedAt,
+    DateTimeOffset? PublishedAt,
     DateTimeOffset DetectedAt);

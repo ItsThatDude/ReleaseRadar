@@ -33,12 +33,25 @@ public class SourceParameterSchemaTests
         var oci = SourceParameterSchema.ForType("oci");
 
         Assert.Equal(
-            new[] { ParameterKind.Url, ParameterKind.Text, ParameterKind.Text, ParameterKind.Boolean },
+            new[] { "registry", "image", "version", "includePrerelease", "dateVersions" },
+            oci.Select(parameter => parameter.Key).ToArray());
+
+        Assert.Equal(
+            new[] { ParameterKind.Url, ParameterKind.Text, ParameterKind.Text, ParameterKind.Boolean, ParameterKind.Boolean },
             oci.Select(parameter => parameter.Kind).ToArray());
 
         // A flag starts off answered "false" rather than left blank, so the box reads as unticked instead
         // of waiting for something to type in.
-        Assert.Equal("false", oci[3].Default);
+        Assert.Equal("false", Described(oci, OciReleaseParameters.IncludePrereleaseKey).Default);
+
+        // Dating a version costs a registry a manifest per version, so the field a form draws for it starts
+        // unticked: a watch someone made is asked for its tag list and nothing else until the box is ticked.
+        var dating = Described(oci, OciReleaseParameters.DateVersionsKey);
+
+        Assert.Equal("Date versions", dating.Label);
+        Assert.False(dating.Required);
+        Assert.Equal("false", dating.Default);
+        Assert.NotEmpty(dating.Help);
 
         var kubernetes = SourceParameterSchema.ForType("kubernetes");
 
@@ -248,5 +261,10 @@ public class SourceParameterSchemaTests
             GitHubReleaseParameters.VersionKey,
             GitHubReleaseParameters.IncludePrereleaseKey,
         ];
+    }
+
+    private static SourceParameterDescriptor Described(List<SourceParameterDescriptor> parameters, string key)
+    {
+        return parameters.Single(parameter => parameter.Key == key);
     }
 }

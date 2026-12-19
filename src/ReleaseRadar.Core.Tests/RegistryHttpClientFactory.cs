@@ -71,6 +71,16 @@ public class RegistryHttpClientFactory : IHttpClientFactory
     public HttpStatusCode ManifestStatus { get; set; } = HttpStatusCode.OK;
     public HttpStatusCode BlobStatus { get; set; } = HttpStatusCode.OK;
 
+    // The tag list, and whether this registry will answer it at all: a registry whose budget is spent says so
+    // here as anywhere else, and what the source then owes its watch is the queue rather than a version it lost
+    // (see `OciReleaseSource`).
+    public HttpStatusCode TagsStatus { get; set; } = HttpStatusCode.OK;
+
+    // What a registry says about its own budget, carried by every answer this fake gives: `Retry-After` on the
+    // refusal, `X-RateLimit-Remaining` and `X-RateLimit-Reset` on an answer that is running out. Left empty, the
+    // registry says nothing about itself, which is the case a source has to guess about.
+    public Dictionary<string, string[]> Headers { get; set; } = [];
+
     // The digest a registry names the content it hands out, which is what a date read of that content is kept
     // against. Left unset, the answer is named after the reference asked with (`sha256-<tag>`, or a request that
     // already named a digest named by that digest), the way one answer's digest becomes the next request's
@@ -124,6 +134,16 @@ public class RegistryHttpClientFactory : IHttpClientFactory
 
             var response = new HttpResponseMessage(HttpStatusCode.OK);
 
+            // What this registry publishes about its own budget travels with every answer it gives, which is
+            // how a source learns a window is spent before a refusal says so.
+            foreach (var (name, written) in registry.Headers)
+            {
+                foreach (var value in written)
+                {
+                    response.Headers.Add(name, value);
+                }
+            }
+
             if (IsTagList(url) || IsManifest(url) || IsBlob(url))
             {
                 if (registry.Challenge != null && request.Headers.Authorization == null)
@@ -144,6 +164,10 @@ public class RegistryHttpClientFactory : IHttpClientFactory
 
                 if (IsTagList(url))
                 {
+                    // A registry that is asked for tags and will not answer for them - whose budget is spent, or
+                    // whose image is no longer public - is answered here rather than with a tag list nobody
+                    // asked for.
+                    response.StatusCode = registry.TagsStatus;
                     response.Content = new StringContent(registry.TagsBody, Encoding.UTF8, "application/json");
 
                     return response;

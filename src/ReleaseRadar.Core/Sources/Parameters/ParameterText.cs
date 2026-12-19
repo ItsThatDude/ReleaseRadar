@@ -13,6 +13,15 @@ public static class ParameterText
         return stored?.Trim().ToLowerInvariant() == "true";
     }
 
+    /// The same question asked of a watch's whole dictionary, for a flag that is on until a watch takes it
+    /// off: `whenUnset` says what the absence of the key means, which is the spelling a watch written before
+    /// the flag existed arrives with. A key that is there at all - even holding an empty value - is read the
+    /// ordinary way, so turning such a flag off is a thing a watch can always say.
+    public static bool IsEnabled(Dictionary<string, string> parameters, string key, bool whenUnset)
+    {
+        return parameters.TryGetValue(key, out var stored) ? IsEnabled(stored) : whenUnset;
+    }
+
     /// The text to store for a flag, which is what a checkbox in a form answers with.
     public static string Of(bool enabled)
     {

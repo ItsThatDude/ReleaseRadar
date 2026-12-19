@@ -46,7 +46,7 @@ else
                         <td>@ev.WatchName</td>
                         <td><strong>@ev.Version</strong></td>
                         <td>@ev.DetectedAt.ToLocalTime().ToString("dd MMM yyyy HH:mm")</td>
-                        <td>@ev.PublishedAt.ToLocalTime().ToString("dd MMM yyyy")</td>
+                        <td>@Published(ev.PublishedAt)</td>
                         <td>
                             @if (!string.IsNullOrEmpty(ev.Url))
                             {
@@ -113,5 +113,16 @@ else
         // The page stays where it was: a scan puts new versions in front of the feed, and the reader who
         // was on the fourth page of a long feed is not thrown back to the first.
         await ShowAsync(listing.Take, listing.Skip);
+    }
+
+    // A watch that asks for its dates is reported without any, so this column is empty until the dating pass
+    // writes one (see `VersionDatingQueue`) - and stays empty for a registry that publishes no date anywhere a
+    // source can read one. Nothing is dressed up as a build date here: the Detected column is when this watch
+    // saw the version, which is the date that column is for.
+    private static string Published(DateTimeOffset? publishedAt)
+    {
+        return publishedAt is null
+            ? "\u2014"
+            : publishedAt.Value.ToLocalTime().ToString("dd MMM yyyy");
     }
 }
